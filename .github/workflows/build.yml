@@ -46,6 +46,7 @@ jobs:
           bash -n system/usr_bin__james-os-check-staged-update
           bash -n system/usr_bin__james-os-install-piper
           bash -n system/usr_bin__james-os-install-piper-gtk
+          sh -n system/plasmalogin-fingerprint/password-empty
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
 
       # This is required for large images like bazzite-dx to prevent "no space left on device" errors

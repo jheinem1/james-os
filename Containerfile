@@ -15,6 +15,8 @@ ENV GNUPGHOME=/var/tmp/gnupg
 
 # Copy in baked config files
 COPY --chmod=0755 system/usr_bin__james-os-brew /usr/bin/james-os-brew
+COPY --chmod=0755 system/plasmalogin-fingerprint/password-empty /usr/libexec/james-os-pam-password-empty
+COPY system/plasmalogin-fingerprint/apply.py /tmp/plasmalogin-fingerprint-apply.py
 COPY --chmod=0755 system/usr_bin__james-os-update-chatgpt /usr/bin/james-os-update-chatgpt
 COPY --chmod=0755 system/usr_bin__james-os-check-staged-update /usr/bin/james-os-check-staged-update
 COPY --chmod=0644 system/usr_lib_systemd_system_uupd.service.d__30-desktop-update.conf /usr/lib/systemd/system/uupd.service.d/30-desktop-update.conf
@@ -44,6 +46,8 @@ COPY --chmod=0644 system/usr_share_applications__system-update.desktop /usr/shar
 RUN chmod +x /tmp/build.sh && \
     mkdir -p "$GNUPGHOME" /var/lib/alternatives && chmod 700 "$GNUPGHOME" && \
     /tmp/build.sh && \
+    echo "image finalize: offer fingerprint at the Plasma login prompt" && \
+    python3 /tmp/plasmalogin-fingerprint-apply.py /usr/lib/pam.d/plasmalogin && \
     echo "image finalize: install updater launcher" && \
     install -Dm0755 /usr/bin/bazzite-updater /usr/libexec/bazzite-updater-upstream && \
     install -m0755 /tmp/kde-updater-launch /usr/bin/bazzite-updater && \
