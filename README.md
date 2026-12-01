@@ -102,14 +102,15 @@ does not require a display reset, desktop restart, or reboot.
 
 Run `james-os-install-kwin-mcp` as your desktop user (without sudo) to install
 [the customized KWin MCP server](https://github.com/jheinem1/kwin-mcp-mcp2).
-The installer downloads release `v0.7.1-mcp2`, verifies its pinned SHA-256,
-backs up any existing uv tool environment, and replaces the user-level tool.
-The image includes the installer and native build dependencies; it does not
-start desktop automation or install a tool into anyone's home during image build.
+The installer verifies the SHA-256 of the bundled wheel, backs up any existing
+uv tool environment, and replaces the user-level tool. The image includes the
+wheel, installer, and native build dependencies; it does not enable desktop
+automation or modify anyone's home during image build.
 
-The release adds relative mouse movement for locked game cursors and button
-presses without cursor repositioning. Input still affects the focused session.
-Reconnect the MCP client after installing to discover the new tools. No reboot
+The bundled build includes exact-window screenshots and guarded Qt accessibility
+actions and batches where the required provider is available. It does not enable
+semantic actions for arbitrary GTK or Electron windows. Reconnect the MCP client
+after installing to load the new tools. No reboot
 or desktop restart is needed. The existing `~/.local/bin/kwin-mcp` command remains
 the normal MCP entrypoint (unless you configured a different uv tool bin directory).
 

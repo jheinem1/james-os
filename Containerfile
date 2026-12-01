@@ -31,6 +31,7 @@ COPY --chmod=0644 system/usr_lib_systemd_system_uupd-manual.service.d__30-deskto
 COPY --chmod=0644 system/usr_lib_systemd_system_uupd.service.d__20-homebrew-path.conf /usr/lib/systemd/system/uupd.service.d/20-homebrew-path.conf
 COPY --chmod=0644 system/usr_lib_systemd_system_uupd-manual.service.d__20-homebrew-path.conf /usr/lib/systemd/system/uupd-manual.service.d/20-homebrew-path.conf
 COPY --chmod=0755 system/usr_bin__james-os-install-kwin-mcp /usr/bin/james-os-install-kwin-mcp
+COPY system/kwin-mcp /usr/share/james-os/kwin-mcp
 COPY --chmod=0755 system/usr_bin__james-os-install-piper /usr/bin/james-os-install-piper
 COPY --chmod=0755 system/usr_bin__james-os-install-piper-gtk /usr/bin/james-os-install-piper-gtk
 COPY system/piper-g600 /usr/share/james-os/piper-g600
