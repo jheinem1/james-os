@@ -44,6 +44,8 @@ jobs:
           bash -n system/usr_bin__james-os-brew
           bash -n system/usr_bin__james-os-update-chatgpt
           bash -n system/usr_bin__james-os-check-staged-update
+          bash -n system/usr_bin__james-os-install-kwin-mcp
+          bash tests/test-kwin-installer.sh
           bash -n system/usr_bin__james-os-install-piper
           bash -n system/usr_bin__james-os-install-piper-gtk
           bash -n system/verimark-libfprint/build.sh

@@ -1,18 +1,13 @@
 #!/usr/bin/env bash
-# Verify a corrupted download cannot reach uv installation or create a backup.
+# Verify a corrupted bundle cannot reach uv installation or create a backup.
 set -euo pipefail
 repo_root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 work_dir=$(mktemp -d)
 trap 'rm -rf "$work_dir"' EXIT
-mkdir -p "$work_dir/bin"
-cat > "$work_dir/bin/curl" <<'EOF'
-#!/usr/bin/env bash
-while (( $# )); do
-  if [[ "$1" == -o ]]; then printf 'corrupt wheel\n' > "$2"; exit 0; fi
-  shift
-done
-exit 1
-EOF
+mkdir -p "$work_dir/bin" "$work_dir/kwin-mcp"
+cp "$repo_root/system/usr_bin__james-os-install-kwin-mcp" "$work_dir/installer"
+wheel=$(basename "$repo_root"/system/kwin-mcp/*.whl)
+printf 'corrupt wheel\n' > "$work_dir/kwin-mcp/$wheel"
 cat > "$work_dir/bin/uv" <<'EOF'
 #!/usr/bin/env bash
 printf 'unexpected uv invocation\n' >> "$INSTALLER_TEST_MARKER"
@@ -21,8 +16,8 @@ EOF
 chmod +x "$work_dir/bin/"*
 export INSTALLER_TEST_MARKER="$work_dir/uv-called"
 if PATH="$work_dir/bin:$PATH" XDG_STATE_HOME="$work_dir/state" \
-    bash "$repo_root/system/usr_bin__james-os-install-kwin-mcp"; then
-  echo 'Corrupt download was accepted' >&2
+    bash "$work_dir/installer"; then
+  echo 'Corrupt bundle was accepted' >&2
   exit 1
 fi
 test ! -e "$INSTALLER_TEST_MARKER"
