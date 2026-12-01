@@ -3,9 +3,18 @@ FROM ghcr.io/ublue-os/bazzite:stable AS updater-package
 COPY system/bazzite-updater-kde /tmp/kde-updater
 RUN python3 /tmp/kde-updater/acquire.py --lock /tmp/kde-updater/package.json --destination /out
 
+# Rebuild the base image's libfprint with the Kensington VeriMark (06cb:0088)
+# driver; build dependencies stay in this throwaway stage.
+FROM ghcr.io/ublue-os/bazzite:stable AS verimark-libfprint
+COPY system/verimark-libfprint /tmp/verimark-libfprint
+RUN bash /tmp/verimark-libfprint/build.sh /out
+
 FROM ghcr.io/ublue-os/bazzite:stable
 
 COPY --from=updater-package /out/usr/lib/bazzite-updater-kde /usr/lib/bazzite-updater-kde
+COPY --from=verimark-libfprint /out/usr/lib64/libfprint-2.so.2.0.0 /usr/lib64/libfprint-2.so.2.0.0
+COPY --from=verimark-libfprint /out/usr/share/james-os/verimark-libfprint /usr/share/james-os/verimark-libfprint
+COPY system/verimark-libfprint/verify-image.sh /tmp/verimark-libfprint-verify
 COPY system/bazzite-updater-kde/launch /tmp/kde-updater-launch
 COPY system/bazzite-updater-kde/verify /tmp/kde-updater-verify
 COPY build.sh /tmp/build.sh
@@ -54,6 +63,7 @@ RUN chmod +x /tmp/build.sh && \
     timeout --kill-after=5s 45s bash /tmp/kde-updater-verify && \
     test -x /usr/bin/bazzite-updater && \
     timeout --kill-after=5s 45s bash /usr/share/james-os/piper-kirigami/verify-image.sh && \
+    timeout --kill-after=5s 45s bash /tmp/verimark-libfprint-verify && \
     echo "image finalize: remove temporary files" && \
     timeout --kill-after=5s 60s rm -rf /var/cache/dnf /tmp/* && \
     echo "image finalize: bootc lint" && \
