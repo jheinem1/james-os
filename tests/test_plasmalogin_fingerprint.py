@@ -66,6 +66,11 @@ class HelperTest(unittest.TestCase):
     def test_typed_password_fails(self):
         self.assertNotEqual(self.run_helper(b'hunter2\0'), 0)
         self.assertNotEqual(self.run_helper(b' \0'), 0)
+        # Command substitution strips newlines; they must still count as typed.
+        self.assertNotEqual(self.run_helper(b'\nsecret\0'), 0)
+        self.assertNotEqual(self.run_helper(b'\n\0'), 0)
+        self.assertNotEqual(self.run_helper(b'\tsecret\0'), 0)
+        self.assertNotEqual(self.run_helper(b'\xff\0'), 0)
 
 
 def find_module(name):
