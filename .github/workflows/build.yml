@@ -48,6 +48,7 @@ jobs:
           bash tests/test-kwin-installer.sh
           bash -n system/usr_bin__james-os-install-piper
           bash -n system/usr_bin__james-os-install-piper-gtk
+          sh -n system/plasmalogin-fingerprint/password-empty
           bash -n system/verimark-libfprint/build.sh
           bash -n system/verimark-libfprint/verify-image.sh
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -v
