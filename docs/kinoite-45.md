@@ -66,8 +66,9 @@ signs Bazzite tags after publication. The prototype has no release workflow.
   linked 1Password desktop and CLI, KWin MCP installer, signed Piper Kirigami
   installer with GTK rollback, fingerprint PAM change and pinned VeriMark
   driver rebuild, and observe-only KVM helper are carried into the image.
-  The Piper and KWin MCP setup remains at user scope. Okular, Gwenview, KCalc,
-  Yakuake, extra themes, and CoreCtrl can be installed separately. Evaluate
+  The Piper and KWin MCP setup remains at user scope. New Kinoite accounts
+  can opt in to the KDE runtime source using the [Piper setup guide](../system/piper-kirigami/README.md).
+  Okular, Gwenview, KCalc, Yakuake, extra themes, and CoreCtrl can be installed separately. Evaluate
   removal of inherited wallpaper, Help Center, KCharSelect, KIO Google Drive,
   and desktop sharing packages after the baseline qualifies.
 

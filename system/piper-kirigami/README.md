@@ -8,20 +8,21 @@ is not required for a new Piper release.
 
 ## Provisioning status
 
-This integration is prepared but is **not ready to ship**. The publisher must
-configure GitHub Pages and the signing secret, publish and test its repository,
-then add the verified public key as `piper-repository.gpg` and its uppercase
-primary fingerprint to `repository.json`. Until then, both installer and final
-image verification fail closed. Never disable signature verification to bypass
-this gate, and never put the private signing key in this repository.
-
-The planned remote is `piper-kirigami` at
+The signed remote is `piper-kirigami` at
 `https://jheinem1.github.io/piper-kirigami/repo/`. The app keeps the exact identity
 `io.github.jheinem1.PiperKirigami/x86_64/development`; `development` names its
 existing update channel, not a fixed version. Only tested published releases
-should advance that channel. KDE Platform 6.11 remains a runtime dependency.
+should advance that channel. The installer verifies the bundled
+`piper-repository.gpg` against the primary fingerprint in `repository.json`.
 
 ## Install and migrate an existing bundle
+
+Piper needs the KDE Platform 6.11 runtime. If Flathub is missing on a new
+Kinoite account, add the signed runtime source for that user before installing.
+
+```sh
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+```
 
 Run `james-os-install-piper` as your desktop user, without sudo. The installer
 checks the bundled public key, refuses existing remotes with another URL or key
