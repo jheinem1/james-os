@@ -12,7 +12,7 @@ class HomebrewUpdaterTest(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.repo = Path(__file__).resolve().parents[1]
-        # Model both Bazzite's /home symlink and Homebrew's bin/brew symlink.
+        # Model both Fedora Atomic's /home symlink and Homebrew's bin/brew symlink.
         self.prefix = self.root / "var" / "home" / "linuxbrew" / ".linuxbrew"
         (self.prefix / "Homebrew" / "bin").mkdir(parents=True)
         (self.prefix / "bin").mkdir()
@@ -70,19 +70,8 @@ class HomebrewUpdaterTest(unittest.TestCase):
         self.assertEqual(result.returncode, 23)
         self.assertEqual(data["args"], args)
 
-    def test_both_services_select_regular_wrapper_without_replacing_execstart(self):
+    def test_image_installs_wrapper_for_explicit_brew_operations(self):
         containerfile = (self.repo / "Containerfile").read_text()
-        for service in ("uupd", "uupd-manual"):
-            filename = f"usr_lib_systemd_system_{service}.service.d__20-homebrew-path.conf"
-            self.assertEqual(
-                (self.repo / "system" / filename).read_text(),
-                "[Service]\nEnvironment=HOMEBREW_PATH=/usr/bin/james-os-brew\n",
-            )
-            self.assertIn(
-                f"COPY --chmod=0644 system/{filename} "
-                f"/usr/lib/systemd/system/{service}.service.d/20-homebrew-path.conf",
-                containerfile,
-            )
         self.assertIn(
             "COPY --chmod=0755 system/usr_bin__james-os-brew /usr/bin/james-os-brew",
             containerfile,

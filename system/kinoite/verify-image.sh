@@ -10,7 +10,13 @@ for package in mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-d
 done
 
 readlink /etc/systemd/system/display-manager.service | grep -q '/plasmalogin.service$'
-test ! -e /usr/share/applications/org.kde.kwrite.desktop
+rpm -q kate akonadi-server akonadi-server-mysql xdg-desktop-portal-kde xorg-x11-server-Xwayland xwaylandvideobridge
+for package in kwrite khelpcenter kcharselect plasma-workspace-wallpapers krdp krfb; do
+  if rpm -q "$package" >/dev/null; then
+    echo "Unexpected default desktop package: $package" >&2
+    exit 1
+  fi
+done
 rpm -ql steam-devices | grep '/udev/rules.d/.*\.rules$'
 if rpm -ql steam | grep '/udev/rules.d/.*\.rules$'; then
   echo 'Steam now ships udev rules. Review overlaps with steam-devices.' >&2

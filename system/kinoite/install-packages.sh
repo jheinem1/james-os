@@ -48,8 +48,8 @@ systemctl disable tailscaled.service
 find /usr/lib/modules -name 'ntsync.ko*' -print -quit | grep -q .
 printf '%s\n' ntsync > /usr/lib/modules-load.d/james-os-ntsync.conf
 
-# Leave shared Kate parts and Kinoite's dependency set installed.
-dnf5 -y remove --no-autoremove kwrite
+# Drop the optional app frontends while retaining shared KDE dependencies.
+dnf5 -y remove --no-autoremove kwrite khelpcenter kcharselect plasma-workspace-wallpapers krdp krfb
 
 # Pin the upstream KDE-compatible script and license. No Terra repository.
 scopebuddy_ref=44ab54e0fe9b16d54da65eeb9e1e535a5085189e

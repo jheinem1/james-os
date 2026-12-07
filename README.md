@@ -1,67 +1,48 @@
 # James OS
 
-A [Fedora Atomic](https://fedoraproject.org/atomic-desktops) image built with [Universal Blue](https://universal-blue.org/)’s toolkit.
+A custom [Fedora Kinoite](https://fedoraproject.org/atomic-desktops/kinoite/) image
+for a Plasma desktop with native Steam and JamesOS workstation integrations.
 
-## Changes from Bazzite
-- Replaces GNOME Disk Utility with KDE Partition Manager.
-- Removes Lutris.
-- Excludes DistroShelf, Warehouse, Flatseal, and Gear Lever from default Flatpak provisioning. Explicit installation remains available. Existing installations are not uninstalled by image updates.
-- Preinstalls 1Password and the 1Password CLI.
-- Adds back Konsole as a terminal option and Yakuake to complement it (ptyxis remains the default for compatibility with some Bazzite features).
-- Launches the System Update shortcut in the Bazzite Updater GUI and preinstalls OpenAI's official ChatGPT desktop app, including ChatGPT Work and Codex.
-- Keeps Homebrew formula upgrades working in both automatic and manual System Update runs by preserving Homebrew's prefix entrypoint through uupd's user switch.
-- Preinstalls the libratbag/ratbagd backend and includes `james-os-install-piper` to install a tested, pinned Piper Kirigami Flatpak with G600 Normal/G-Shift layers and native KDE styling. The earlier GTK build remains available for rollback. See [Piper installation and rollback](system/piper-kirigami/README.md).
-- Preinstalls CoreCtrl for power management.
-- Offers fingerprint login on the Plasma Login Manager prompt: leave the password empty and press Enter, then touch the reader. A typed password works as before. See [Plasma login fingerprint](system/plasmalogin-fingerprint/README.md).
-- Supports the Kensington VeriMark Gen 1 fingerprint key (USB `06cb:0088`, K67977) through fprintd by rebuilding the base image's libfprint with a pinned community driver. See [VeriMark fingerprint key](system/verimark-libfprint/README.md).
-- Adds an Open With action in Dolphin to encode videos for Discord using CPU H.264 with a target-size popup and progress bar.
-- Installs Discord from the official RPM at image build time, patches it with a pinned Vencord build when app resources are available, and includes a KDE idle/lock watcher that can drive Discord presence over a local socket.
-- Includes a KDE user service that automatically reapplies the right HDR display configuration after a KVM reconnect on the default dual-monitor setup.
+The Kinoite 45 image is undergoing qualification. See the
+[migration design](docs/kinoite-45.md) and [Boat test record](docs/kinoite-45-qualification.md)
+for the base, package set, and update and rollback behavior.
 
-## How to use
+## Desktop integrations
 
-> There isn't a prebuilt ISO yet, so you'll have to rebase from an existing Fedora Atomic image.
+- **System Update** opens Discover's atomic and Flatpak updates. **Roll Back
+  System** selects the previous deployment for the next restart.
+- Native Steam, matching Fedora 32-bit graphics libraries, Gamescope,
+  ScopeBuddy, and MangoHud are included alongside Tailscale and 1Password.
+- The Piper Kirigami installer supports G600 Normal and G-Shift layers and
+  keeps the GTK rollback option. See [Piper setup](system/piper-kirigami/README.md).
+- Plasma Login Manager offers fingerprint authentication on an empty password
+  submission. See [fingerprint login](system/plasmalogin-fingerprint/README.md)
+  and [VeriMark support](system/verimark-libfprint/README.md).
+- Discord uses the native RPM, Vencord and the KDE session watcher. Dolphin
+  has a CPU H.264 encoding action for Discord uploads.
 
-1. From a Fedora Atomic image, run the following command to install James OS:
-
-    ```bash
-    sudo rpm-ostree rebase --experimental ostree-unverified-registry:ghcr.io/jheinem1/james-os:latest
-    ```
-2. Reboot your system.
-
-## Contributing
-I'm not actively seeking contributions, but if you want to help out, feel free to open an issue or pull request.
-
-## Important files
-- 'Containerfile': The file used to build the container image.
-- 'build.sh': The main script ran to configure the image from the Containerfile.
-- 'Justfile': Developer tasks for building images, linting, and running test VMs. Runtime `ujust` recipes are inherited from Bazzite, with the default Flatpak installer filtered by James OS.
+`Containerfile` and `build.sh` define the image. `Justfile` provides tooling
+for image builds and disposable VMs. Qualification for this migration runs in
+Boat.dev. The [Bazzite baseline](https://github.com/jheinem1/james-os/tree/1bc51d96c3df3454bda369b0a765a97cfa1859e8)
+contains the previously published build and its installation instructions.
 
 ## ChatGPT browser permissions on Atomic desktops
 
-Automatic and manual System Update runs also update the installed ChatGPT/Codex
-desktop RPM in the current boot. Image downloads alone stage a deployment for
-the next reboot; they do not update the currently running desktop package.
-The live updater verifies OpenAI's package signature, refuses downgrades, and
-uses a temporary OSTree `/usr` overlay without creating a persistent RPM override.
-It preserves the canonical `CODEX_HOME` launcher and leaves running app sessions
-open. Quit and reopen the app to use its new version.
-
-Run `sudo james-os-update-chatgpt` for an app-only update. The overlay is discarded
-at reboot, so also complete System Update for the next boot's image. The updater
-checks that OSTree's shutdown finalization services are active when an image is
-staged and explicitly reports the reboot requirement. A forced shutdown or a
-full disk can still prevent the staged image from becoming bootable; the live
-app update makes desktop upgrades independent of that activation step.
+System Update stages the next image for activation at restart. Run
+`sudo james-os-update-chatgpt` for a signed, current-boot app refresh. The
+helper refuses downgrades and uses a temporary OSTree `/usr` overlay. Existing
+app sessions stay open. Quit and reopen the app to use the new version.
+Homebrew upgrades run separately. `james-os-brew` preserves the installed
+Homebrew prefix for explicit operations.
 
 The image launcher resolves `CODEX_HOME` to its canonical path before starting
 ChatGPT and Codex. This avoids Browser Use's configuration reader rejecting
-Bazzite's `/home` symlink when it loads saved website permissions. The default
+Kinoite's `/home` symlink when it loads saved website permissions. The default
 remains the existing `~/.codex` directory; configuration and history stay in place.
 
 If an existing MCP configuration explicitly sets
 `mcp_servers.node_repl.env.CODEX_HOME`, use the canonical path there too (for
-example `/var/home/<user>/.codex` on Bazzite). An explicit MCP environment override
+example `/var/home/<user>/.codex` on Kinoite). An explicit MCP environment override
 takes precedence over the launcher environment. Reconnect the helper after
 changing that override. This fix preserves browser permission enforcement.
 

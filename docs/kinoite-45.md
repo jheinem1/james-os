@@ -1,6 +1,6 @@
 # JamesOS on Fedora Kinoite 45
 
-The x86_64 migration image is built from [Containerfile.kinoite](../Containerfile.kinoite). The Bazzite reference build at `1bc51d96c3df3454bda369b0a765a97cfa1859e8` is the migration's parent and the regular Containerfile remains available for comparison.
+The x86_64 migration image is built from [Containerfile](../Containerfile). The Bazzite reference build at `1bc51d96c3df3454bda369b0a765a97cfa1859e8` is the migration's parent and remains available in Git history.
 
 ## Base and provenance
 
@@ -31,8 +31,8 @@ Pin the Discord RPM checksum during the release input review. Sign and attest
 the finished image by digest before promoting the update tag. Install a narrowly
 scoped `sigstoreSigned` policy and its trusted key as part of the supported
 installer or migration, use the signature-enforcing rpm-ostree OCI origin, and
-test rejection of unsigned or wrong-key updates. The existing GHCR workflow
-signs Bazzite tags after publication. The prototype has no release workflow.
+test rejection of unsigned or wrong-key updates. The historical GHCR workflow
+signed Bazzite tags after publication. A Kinoite release workflow is pending.
 [Container signature policy](https://github.com/containers/image/blob/main/docs/containers-policy.json.5.md)
 · [rpm-ostree native containers](https://coreos.github.io/rpm-ostree/container/)
 
@@ -41,7 +41,7 @@ signs Bazzite tags after publication. The prototype has no release workflow.
 - Kinoite supplies Plasma, KWin, Plasma Login Manager, System Settings, the
   Discover rpm-ostree and Flatpak backends, KDE portals, wallet, KDE Connect,
   System Monitor, Dolphin, Konsole, Ark, Spectacle, KFind, Partition Manager,
-  and Filelight. The image installs Kate and removes only the KWrite RPM.
+  and Filelight. Kate replaces KWrite.
   Akonadi and its MySQL backend, PipeWire, XWayland, and XWayland Video Bridge
   remain in the package contract. Kinoite already sets Kate as the preferred
   editor in the KDE MIME defaults.
@@ -53,9 +53,8 @@ signs Bazzite tags after publication. The prototype has no release workflow.
   source commit and exposes both `scopebuddy` and `scb`.
 - Bazzite swaps in Terra-patched Mesa, XWayland, WirePlumber and BlueZ,
   installs an OGC kernel, and layers in Terra Gamescope, an NTSYNC autoload
-  package, game-device rules and launcher/session tooling. The prototype uses
-  the Fedora equivalents above. Its desktop session does not use Bazzite's
-  hardware tweaks, Steam bootstrap archive for handheld mode, or Lutris.
+  package, game-device rules and launcher/session tooling. This image uses
+  the Fedora equivalents above and limits provisioning to desktop Steam.
   [Bazzite graphics](https://github.com/ublue-os/bazzite/blob/924340efd05423211a460ddf516a6e313c011ec3/build_files/bazzite/05-valve-patches.sh)
   · [Bazzite gaming](https://github.com/ublue-os/bazzite/blob/924340efd05423211a460ddf516a6e313c011ec3/build_files/bazzite/08-install-steam-lutris.sh)
 - Tailscale comes from the signed vendor repo and retains the opt-in service
@@ -68,9 +67,9 @@ signs Bazzite tags after publication. The prototype has no release workflow.
   driver rebuild, and observe-only KVM helper are carried into the image.
   The Piper and KWin MCP setup remains at user scope. New Kinoite accounts
   can opt in to the KDE runtime source using the [Piper setup guide](../system/piper-kirigami/README.md).
-  Okular, Gwenview, KCalc, Yakuake, extra themes, and CoreCtrl can be installed separately. Evaluate
-  removal of inherited wallpaper, Help Center, KCharSelect, KIO Google Drive,
-  and desktop sharing packages after the baseline qualifies.
+  Okular, Gwenview, KCalc, Yakuake, extra themes, CoreCtrl, Help Center,
+  KCharSelect, additional wallpapers, and desktop sharing are optional.
+  KIO Google Drive stays available for existing users.
 
 ## Atomic update and rollback
 
@@ -79,7 +78,7 @@ and delegates through Bazzite's update configuration to `uupd`. JamesOS
 also adds `uupd` and `uupd-manual` drop-ins for Homebrew lookup, OSTree
 shutdown finalization checks, and live ChatGPT RPM refreshes. The private KDE
 updater archive and offscreen probe verify the GUI and its own dependencies.
-They do not provide any of those backend services on Kinoite.
+Those backend services came from the Bazzite base.
 
 On this prototype, **System Update** opens Discover's Updates page. The Fedora
 backend uses rpm-ostree to stage the update and Discover's Flatpak backend
@@ -96,13 +95,13 @@ remain an explicit user operation.
 ## Qualification
 
 Use disposable Boat.dev machines only for this migration. Build the candidate
-for linux/amd64 with `docker build -f Containerfile.kinoite -t
+for linux/amd64 with `docker build -f Containerfile -t
 localhost/james-os-kinoite:prototype .` in the sandbox. The build verifies
 installed dependency closure, Fedora Mesa and Gamescope provenance, matching
 multilib versions, Steam rule ownership, Discover backend discovery, a CPU
 H.264/AAC encode, Piper integration, VeriMark library compatibility, and
-`bootc container lint`. Run the repository's existing helper suites in the
-Fedora candidate too.
+`bootc container lint`. Run the repository's helper suites in the Fedora candidate as well.
+See the [Boat test record](kinoite-45-qualification.md).
 
 Boot a disposable Fedora 45 guest with the candidate as an rpm-ostree OCI
 deployment. Verify Plasma Login Manager and a Wayland desktop session, both
