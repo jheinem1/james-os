@@ -196,6 +196,11 @@ _build-bib $target_image $tag $type $config: (_rootful_load_image target_image t
     args="--type ${type} "
     args+="--use-librepo=True"
 
+    # The Kinoite container does not provide a default root filesystem for BIB.
+    if [[ $type == qcow2 ]]; then
+      args+=" --rootfs ext4"
+    fi
+
     if [[ $target_image == localhost/* ]]; then
       args+=" --local"
     fi

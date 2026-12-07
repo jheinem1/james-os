@@ -18,7 +18,7 @@ using the bootc image builder, rootful Podman and a 20 GiB minimum root
 filesystem. `run-vm-qcow2` allocates 8 GiB to the guest and opens a local
 browser. The Boat test used the signed Fedora backing disk, rootful Docker,
 and headless QEMU with nested KVM.
-The repository's fresh-install QCOW2 path remains a separate gate.
+The fresh-install QCOW2 test is recorded separately below.
 See [Boat's nested virtualization documentation](https://docs.boat.dev/machines/virtualization).
 
 The prototype base was
@@ -107,6 +107,58 @@ The runtime package check found both `bootc-fetch-apply-updates.timer` and
 OS update path exercised in the guest. None of the four opted-out Flatpaks
 appeared in the installed app list or in the checked Flatpak and login
 provisioning directories. [Flatpak opt-outs](kinoite-45.md#atomic-update-and-rollback)
+
+## Fresh QCOW2 on Boat
+
+Boat sandbox `bx_ws587bde` had 4 vCPUs, 8 GiB RAM, and 55 GiB free at start.
+The sandbox used a 30-minute auto-stop with no stored secrets or snapshots.
+Boat reported a free trial slot, zero wallet balance and paid overages disabled.
+Commands `cmd_nr0oqg2fisds`, `cmd_ntp8ba4doxcf` and `cmd_khckgku01g9x`
+verified the host resources, loop and NBD devices, and active KVM acceleration.
+
+On source commit `ebdb0ef76d2f1880596cb11ec5c07124a8c8f14a`, command
+`cmd_s2ytyuscyg7p` built the default Containerfile in rootful Podman with
+the pinned Kinoite base above. The fresh OCI build was version `45.20261207.3`
+with manifest digest
+`sha256:7950baa748b711c3be6fc3f752dc35c467c329436643adf40f6657a56a9e3bf1`.
+Bootc lint passed 13 checks, skipped one, and reported the same two empty
+`/var` directories. The disk builder was
+`quay.io/centos-bootc/bootc-image-builder@sha256:b928804ca5b4c221d420ce6c41e30874513175031a14da2226ea0f2f33ccf1e5`.
+Boat's Ubuntu `just` 1.21.0 could not parse `group` attributes. The recipe ran
+with upstream `just` 1.59.0 after verifying its release checksum.
+
+The original `sudo just build-qcow2 localhost/james-os latest` failed with
+`failed to initialize bootc distro: missing required info: DefaultRootFs`
+in `cmd_zvna4xj0yceh`. The recipe now passes `--rootfs ext4` for QCOW2.
+Both the preliminary Btrfs attempt (`cmd_yjybng51ifs5`) and the ext4 run
+(`cmd_ajcsqskksk0z`) printed `customizations.filesystem: not supported`.
+The ext4 manifest nevertheless specified a root partition above the 20 GiB
+minimum in `image.toml`.
+
+The recipe produced a standalone 22.6 GiB virtual disk at
+`output/qcow2/disk.qcow2`. The exported disk's SHA-256 was
+`429d94c0e9248b86370c9b01ec43fee5daf8f2671a629d825105cc2d35a977e4`
+(`cmd_i9l4fkeruchn`). A read-only NBD inspection in `cmd_d2jg52l8c9dl`
+confirmed the 21.2 GiB ext4 root partition, a GPT and EFI system partition,
+and a single OSTree deployment at
+`2b9aaaf4113e76b93248eae0a8cfd7683ae1fb97cc9915e6ac8ef2ce1c99a6b6`.
+The deployment's stored OCI manifest digest matched the new `.3` build
+and its image config reported `45.20261207.3`. The GRUB entry title retained
+the base image's `45.20261207.0` text.
+
+The fresh disk had a locked root account and no interactive users,
+provisioned SSH keys, user-data files, or local autologin settings. Its boot
+entries contained no debug-shell or init overrides. The `localhost` image
+reference was specific to the disposable disk build.
+
+The same disk booted under headless QEMU with OVMF, nested KVM, 3 vCPUs,
+5 GiB RAM, serial output, and a disposable write overlay. The guest had one
+data disk and no network device. The serial console reached `james-os login:`
+(`cmd_ebjkerukbdan`). The QEMU framebuffer capture (`cmd_5rtl6hfvkrjn`) showed
+the Plasma first-run greeter with its **Begin Setup** button. The setup
+flow stayed at that screen with no user created. Command `cmd_gspho8yeqevt`
+requested guest power-down, and the Boat sandbox was stopped with snapshots
+disabled.
 
 ## Remaining gates
 
