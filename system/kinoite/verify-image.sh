@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+dnf5 check
+for package in kernel-core mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers gamescope; do
+  [[ $(rpm -q --queryformat '%{VENDOR}' "$package.x86_64") == 'Fedora Project' ]]
+done
+for package in mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers vulkan-loader; do
+  [[ $(rpm -q --queryformat '%{EVR}' "$package.x86_64") == "$(rpm -q --queryformat '%{EVR}' "$package.i686")" ]]
+done
+
+readlink /etc/systemd/system/display-manager.service | grep -q '/plasmalogin.service$'
+test ! -e /usr/share/applications/org.kde.kwrite.desktop
+rpm -ql steam-devices | grep '/udev/rules.d/.*\.rules$'
+if rpm -ql steam | grep '/udev/rules.d/.*\.rules$'; then
+  echo 'Steam now ships udev rules. Review overlaps with steam-devices.' >&2
+  exit 1
+fi
+test -x /usr/bin/node
+test -x /usr/bin/steam
+test -f /usr/share/vencord/patcher.js
+test -x /usr/lib/chatgpt/codex-launcher
+test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4.asc
+test -x /usr/lib/1Password/1Password-BrowserSupport
+test -x /usr/bin/op
+test -x /usr/bin/james-os-install-kwin-mcp
+test -x /usr/bin/scb
+command -v tailscaled
+
+# A CPU-only encoding probe for the codec used by Dolphin's Discord action.
+ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=64x64:rate=10 \
+  -f lavfi -i sine -t 0.5 -c:v libx264 -c:a aac -y /tmp/james-os-encoder-check.mp4
+ffprobe -v error -show_entries stream=codec_name -of csv=p=0 /tmp/james-os-encoder-check.mp4
+
+# Check Discover's shipped backends offscreen. Login, update, and rollback are
+# separate booted-guest checks.
+discover_backends=$(QT_QPA_PLATFORM=offscreen plasma-discover --listbackends)
+printf '%s\n' "$discover_backends"
+grep -q 'flatpak-backend' <<<"$discover_backends"
+grep -q 'rpm-ostree-backend' <<<"$discover_backends"

@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+image_base=${1:-bazzite}
+case "$image_base" in
+  bazzite|kinoite) ;;
+  *) echo "Unsupported image base: $image_base" >&2; exit 2 ;;
+esac
+
 VENCORD_REF="795ed0ff5b7e6b8db7488d0fcc95512a58edc919"
 VENCORD_TAG="v1.15.17"
 DISCORD_RPM_URL="https://discord.com/api/download?platform=linux&format=rpm"
@@ -34,32 +40,35 @@ rpm --import https://downloads.1password.com/linux/keys/1password.asc
 ###############################################################################
 # Install all desired packages in one shot
 ###############################################################################
-dnf5 makecache -y
-
-dnf5 install -y \
-  1password \
-  1password-cli \
-  cargo \
-  uv \
-  python3-devel \
-  gcc \
-  pkgconf-pkg-config \
-  cairo-devel \
-  gobject-introspection-devel \
-  dbus-devel \
-  libei \
-  konsole \
-  libratbag-ratbagd \
-  nodejs \
-  npm \
-  patch \
-  yakuake \
-  xdpyinfo \
-  corectrl \
-  kde-partitionmanager \
-  plasma-oxygen \
-  plasma-oxygen-qt6 \
-  oxygen-icon-theme
+if [[ "$image_base" == kinoite ]]; then
+  bash /tmp/kinoite/install-packages.sh
+else
+  dnf5 makecache -y
+  dnf5 install -y \
+    1password \
+    1password-cli \
+    cargo \
+    uv \
+    python3-devel \
+    gcc \
+    pkgconf-pkg-config \
+    cairo-devel \
+    gobject-introspection-devel \
+    dbus-devel \
+    libei \
+    konsole \
+    libratbag-ratbagd \
+    nodejs \
+    npm \
+    patch \
+    yakuake \
+    xdpyinfo \
+    corectrl \
+    kde-partitionmanager \
+    plasma-oxygen \
+    plasma-oxygen-qt6 \
+    oxygen-icon-theme
+fi
 
 ###############################################################################
 # Install OpenAI's official ChatGPT desktop app (including Work and Codex)
@@ -70,7 +79,19 @@ if ! printf '%s\n' "${CHATGPT_MIN_VERSION}" "${CHATGPT_VERSION}" | sort -V -C; t
   echo "ChatGPT ${CHATGPT_VERSION} is below the startup-fix minimum ${CHATGPT_MIN_VERSION}" >&2
   exit 1
 fi
-dnf5 install -y /tmp/chatgpt.rpm
+if [[ "$image_base" == kinoite ]]; then
+  chatgpt_fingerprint=3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4660E4
+  chatgpt_key=/tmp/james-os-chatgpt.key
+  rpm2cpio /tmp/chatgpt.rpm |
+    cpio --quiet --extract --to-stdout "./etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-${chatgpt_fingerprint}.asc" > "$chatgpt_key"
+  fingerprint=$(gpg --batch --show-keys --with-colons "$chatgpt_key" | awk -F: '$1 == "fpr" { print $10; exit }')
+  test "$fingerprint" = "$chatgpt_fingerprint"
+  rpmkeys --import "$chatgpt_key"
+  dnf5 install -y --setopt=localpkg_gpgcheck=True /tmp/chatgpt.rpm
+  rm -f "$chatgpt_key"
+else
+  dnf5 install -y /tmp/chatgpt.rpm
+fi
 rm -f /tmp/chatgpt.rpm
 rpm -q chatgpt
 test -x /usr/bin/chatgpt
@@ -308,12 +329,13 @@ ln -sfn /usr/lib/systemd/user/kvm-display-recover.service \
 ###############################################################################
 # Remove unwanted packages
 ###############################################################################
-# Filter both the baked list and the rebase helper's live upstream list.
-/usr/bin/james-os-filter-flatpaks --configure-image
-
-dnf5 remove -y gnome-disk-utility
-dnf5 remove -y lutris
-dnf5 remove -y nodejs nodejs22 npm nodejs22-npm
+if [[ "$image_base" == bazzite ]]; then
+  # Filter both the baked list and the rebase helper's live upstream list.
+  /usr/bin/james-os-filter-flatpaks --configure-image
+  dnf5 remove -y gnome-disk-utility
+  dnf5 remove -y lutris
+  dnf5 remove -y nodejs nodejs22 npm nodejs22-npm
+fi
 
 ###############################################################################
 # Relocate 1Password into /usr (so it's captured in the OSTree commit)
@@ -404,6 +426,9 @@ cat > /usr/lib/sysusers.d/onepassword.conf <<EOF
 g onepassword     ${GID_ONEPASSWORD}
 g onepassword-cli ${GID_ONEPASSWORDCLI}
 EOF
+if [[ "$image_base" == kinoite ]] && getent group onepassword-mcp >/dev/null; then
+  echo 'g onepassword-mcp -' >> /usr/lib/sysusers.d/onepassword.conf
+fi
 
 # Ensure upgraded ostree deployments materialize these groups in /etc/group.
 # systemd-sysusers.service is conditional on /etc needing an update, which can

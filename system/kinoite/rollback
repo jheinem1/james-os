@@ -1,0 +1,16 @@
+#!/usr/bin/bash
+set -euo pipefail
+
+if ! kdialog --title "Roll Back System" --warningyesno \
+    "Set the previous deployment as the default for the next restart? Your running session will stay open."; then
+  exit 0
+fi
+
+# The rpm-ostree system daemon supplies the PolicyKit action and refuses
+# concurrent transactions or a missing rollback deployment.
+if result=$(/usr/bin/rpm-ostree rollback 2>&1); then
+  kdialog --title "Roll Back System" --msgbox "$result"
+else
+  kdialog --title "Rollback Failed" --detailederror "The previous deployment could not be selected." "$result"
+  exit 1
+fi

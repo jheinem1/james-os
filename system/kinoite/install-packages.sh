@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+here=$(dirname "$0")
+mapfile -t packages < <(awk 'NF && $1 !~ /^#/ {print $1}' "$here/packages")
+
+# The base supplies Fedora's Steam-only RPM Fusion repo and public key.
+# Scope the two temporary vendor repositories to their own packages.
+sed -i '/^\[1password\]/a includepkgs=1password,1password-cli' /etc/yum.repos.d/1password.repo
+cat > /etc/yum.repos.d/james-os-tailscale.repo <<'REPO'
+[tailscale-stable]
+name=Tailscale stable
+baseurl=https://pkgs.tailscale.com/stable/fedora/$basearch
+includepkgs=tailscale
+gpgcheck=1
+repo_gpgcheck=1
+gpgkey=https://pkgs.tailscale.com/stable/fedora/repo.gpg
+REPO
+
+# The Discord two-pass encoder needs libx264. Keep Fedora's FFmpeg CLI
+# and add only the RPM Fusion codec library and its dependencies.
+curl -fsSL 'https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020' \
+  -o /tmp/james-os-rpmfusion-free.key
+fingerprint=$(gpg --batch --show-keys --with-colons /tmp/james-os-rpmfusion-free.key | awk -F: '$1 == "fpr" { print $10; exit }')
+test "$fingerprint" = E9A491A3DE247814E7E067EAE06F8ECDD651FF2E
+cat > /etc/yum.repos.d/james-os-rpmfusion-free.repo <<'REPO'
+[james-os-rpmfusion-free]
+name=RPM Fusion Free for JamesOS
+baseurl=https://download1.rpmfusion.org/free/fedora/releases/$releasever/Everything/$basearch/os/
+includepkgs=libavcodec-freeworld,vvenc-libs,x264-libs,x265-libs
+gpgcheck=1
+gpgkey=file:///tmp/james-os-rpmfusion-free.key
+[james-os-rpmfusion-free-updates]
+name=RPM Fusion Free Updates for JamesOS
+baseurl=https://download1.rpmfusion.org/free/fedora/updates/$releasever/$basearch/
+includepkgs=libavcodec-freeworld,vvenc-libs,x264-libs,x265-libs
+gpgcheck=1
+gpgkey=file:///tmp/james-os-rpmfusion-free.key
+REPO
+
+dnf5 -y --enable-repo=rpmfusion-nonfree-steam --setopt=install_weak_deps=False \
+  install "${packages[@]}" libavcodec-freeworld
+rm -f /etc/yum.repos.d/james-os-{tailscale,rpmfusion-free}.repo /tmp/james-os-rpmfusion-free.key
+systemctl disable tailscaled.service
+
+# Keep the stock display stack and primary device rules. The Fedora kernel
+# ships NTSYNC as a module. Load it at boot for Proton on this image.
+find /usr/lib/modules -name 'ntsync.ko*' -print -quit | grep -q .
+printf '%s\n' ntsync > /usr/lib/modules-load.d/james-os-ntsync.conf
+
+# Leave shared Kate parts and Kinoite's dependency set installed.
+dnf5 -y remove --no-autoremove kwrite
+
+# Pin the upstream KDE-compatible script and license. No Terra repository.
+scopebuddy_ref=44ab54e0fe9b16d54da65eeb9e1e535a5085189e
+scopebuddy_url="https://raw.githubusercontent.com/OpenGamingCollective/ScopeBuddy/$scopebuddy_ref"
+curl -fsSL "$scopebuddy_url/bin/scopebuddy" -o /tmp/scopebuddy
+curl -fsSL "$scopebuddy_url/LICENSE" -o /tmp/scopebuddy-LICENSE
+sha256sum -c <<'SHA256'
+285a9fd04d5d07408df8f3e8734ab163dd142e3940eb660443ec140edb36fcb3  /tmp/scopebuddy
+c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4  /tmp/scopebuddy-LICENSE
+SHA256
+install -Dm0755 /tmp/scopebuddy /usr/bin/scopebuddy
+ln -s scopebuddy /usr/bin/scb
+install -Dm0644 /tmp/scopebuddy-LICENSE /usr/share/licenses/scopebuddy/LICENSE
+printf '%s\n' "$scopebuddy_ref" > /usr/share/licenses/scopebuddy/source-commit
