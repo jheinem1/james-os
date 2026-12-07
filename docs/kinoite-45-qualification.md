@@ -8,6 +8,18 @@ a default VM within the trial allowance with a zero wallet balance and
 paid overages disabled. The VM ran a nested QEMU guest with a signed Fedora
 Kinoite 45.1.4 QCOW2 as its backing image. The sandbox exposed the test
 OCI manifests and blobs over a loopback-only, read-only HTTP endpoint.
+The outer VM started with 54 GiB free. The nested guest used 3 vCPUs,
+5 GiB RAM and a 36 GiB disposable QCOW2 overlay. This left memory for the
+outer VM and kept the signed Fedora OSTree deployment available as the
+starting point for the migration and rollback exercise.
+
+The repository's `build-qcow2` and `image.toml` describe a fresh installation
+using the bootc image builder, rootful Podman and a 20 GiB minimum root
+filesystem. `run-vm-qcow2` allocates 8 GiB to the guest and opens a local
+browser. The Boat test used the signed Fedora backing disk, rootful Docker,
+and headless QEMU with nested KVM.
+The repository's fresh-install QCOW2 path remains a separate gate.
+See [Boat's nested virtualization documentation](https://docs.boat.dev/machines/virtualization).
 
 The prototype base was
 `quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013`.
@@ -63,7 +75,42 @@ The difference from `.2` was the removal of `kcharselect`, `khelpcenter`,
 `krdp`, `krfb`, `krfb-libs` and `plasma-workspace-wallpapers`. The Fedora
 default wallpaper remains in a separate package.
 
+## Supplemental comparisons
+
+Boat reported a trial cutoff of December 9, 2026 at 15:54:12 UTC.
+On December 7, the focused comparison used disposable sandbox `bx_yra53f2b`
+with a 30-minute auto-stop, snapshots disabled, and paid overages disabled.
+It used source commit `aa20c4b96bac51df25df86d68d66820daddcb8dc`, the pinned
+Kinoite base above, the repository's VeriMark builder, and the runtime RPM
+transactions from the Containerfile build. The `.3` guest results above
+remain the full-image boot, update and rollback evidence. The focused checks
+finished successfully in the runtime build stage. The sandbox was stopped
+after recording those results, during export of the disposable fixture.
+
+Boat command `cmd_xw9pp9fkjc4k` compared the builder and runtime RPM versions
+and file hashes. Both stages reported `libfprint-1.94.100-1.fc45.x86_64` and
+`fprintd` and `fprintd-pam` at `1.94.5-6.fc45.x86_64`. The runtime library
+contained the pinned `validity-0088` driver. `fprintd` resolved
+`libfprint-2.so.2`, and its binary, service unit and both libfprint udev files
+matched across stages.
+
+| File | Matching SHA-256 |
+| --- | --- |
+| `/usr/lib/udev/hwdb.d/60-autosuspend-libfprint-2.hwdb` | `d83a80e324077d82813d0b9235a3f7f0ef1bb72733431cf3e4a7a1be5ff59ff0` |
+| `/usr/lib/udev/rules.d/70-libfprint-2.rules` | `04f8ccb7e9ff9b83bed3a16b6a6849de357e256d10ff9801b22af0b9b64b6e8c` |
+| `/usr/libexec/fprintd` | `84e0f36811ab5bbc759ccc852f5c4050781fd2f5ebd4dfb0da58c83aa89c7f02` |
+| `/usr/lib/systemd/system/fprintd.service` | `da6722b0404c3a8e4ab3b3a6247be0bf9f0e8bf10f99e9f9457004f8a202c050` |
+
+The runtime package check found both `bootc-fetch-apply-updates.timer` and
+`rpm-ostreed-automatic.timer` disabled, `uupd.timer` absent, and
+`AutomaticUpdatePolicy` at the rpm-ostree default `none`. Discover remains the
+OS update path exercised in the guest. None of the four opted-out Flatpaks
+appeared in the installed app list or in the checked Flatpak and login
+provisioning directories. [Flatpak opt-outs](kinoite-45.md#atomic-update-and-rollback)
+
+## Remaining gates
+
 The guest qualified VM boot, login, software rendering and deployment
-transitions. Physical GPU performance, HDR/VRR, KVM and dual-display behavior,
-G600 writes, and VeriMark enrollment and authentication remain separate.
+transitions. Physical GPU performance, HDR/VRR, KVM switch and dual-display
+behavior, G600 writes, and VeriMark enrollment and authentication remain separate.
 Production release provenance and signed-deployment admission also remain open.

@@ -93,6 +93,13 @@ Discover configuration. The existing signed `sudo james-os-update-chatgpt`
 helper still supports an explicit current-boot app refresh. Homebrew upgrades
 remain an explicit user operation.
 
+The Bazzite default-install filter excluded DistroShelf
+(`com.ranfdev.DistroShelf`), Warehouse (`io.github.flattool.Warehouse`),
+Flatseal (`com.github.tchx84.Flatseal`), and Gear Lever
+(`it.mijorus.gearlever`). JamesOS adds no default Flatpak installs on
+Kinoite. Users can keep existing installs or choose these apps in
+Discover. The Piper installers remain explicit opt-ins.
+
 ## Qualification
 
 Use disposable Boat.dev machines only for this migration. Build the candidate
