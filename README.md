@@ -3,7 +3,7 @@
 A custom [Fedora Kinoite](https://fedoraproject.org/atomic-desktops/kinoite/) image
 for a Plasma desktop with native Steam and JamesOS workstation integrations.
 
-The Kinoite 45 image is undergoing qualification. See the
+The Kinoite 45 image passed its Boat.dev qualification. See the
 [migration design](docs/kinoite-45.md) and [Boat test record](docs/kinoite-45-qualification.md)
 for the base, package set, and update and rollback behavior.
 

@@ -22,7 +22,7 @@ verified by Fedora 45's release key.
 | `cmd_fzt2d7xgp7so`, `cmd_8kza82pbgetx` | Registry reachability, disk capacity, rootful container tools and a running QEMU KVM monitor. |
 | `cmd_pmcastb3efxy`, `cmd_neqlvpsjyvg9` | Verified the Fedora QCOW2 checksum and Fedora 45 signature. Booted the official deployment with SELinux enforcing. |
 | `cmd_enux9jbzfab6`, `cmd_xfrx6xwofbxh` | Imported the prototype from the local fixture and booted OCI version `45.20261207.0`. Confirmed Plasma Login Manager and `/dev/ntsync`. |
-| `cmd_ffpd4k3ftn2x`, `cmd_f19p8qhxiucq` | Built `18cecb21bca10d09e6e6a26410fc1c4ed0d36681` as `45.20261207.1`. Dependency closure, multilib, Codec, Discover backends, Piper and VeriMark checks passed. The image user test suite passed all 90 tests. |
+| `cmd_ffpd4k3ftn2x`, `cmd_f19p8qhxiucq` | Built `18cecb21bca10d09e6e6a26410fc1c4ed0d36681` as `45.20261207.1`. Dependency closure, multilib, codec, Discover backends, Piper and VeriMark checks passed. The image user test suite passed all 90 tests. |
 | `cmd_0hh3h4pbpyu4`, `cmd_fxxenm7mbefy` | Discover offered and staged `.1` while `.0` stayed active. OSTree finalized it at normal shutdown. Booted `.1` with the expected OCI digest, kernel and SELinux policy. The VM reported a firmware metadata download error in Discover alongside the working OS transaction. |
 | `cmd_n6y4gvy1xxvf`, `cmd_bhmj6clgznmx` | The Roll Back System menu invoked rpm-ostree as the desktop user. The running `.1` deployment stayed active until restart, which booted `.0`. |
 | `cmd_pexacmhyu3x3`, `cmd_dxnehsh8n0nw` | Wayland login and XWayland, both gaming rule files, NTSYNC node access, Gamescope and MangoHud commands, ScopeBuddy pass-through, and native Steam bootstrap. The VM exposed llvmpipe for Vulkan. |
@@ -30,6 +30,7 @@ verified by Fedora 45's release key.
 | `cmd_g4siblf9ctru`, `cmd_aaazrpspj4z2`, `cmd_6fzwlveahibd` | Built `335434fd70688128505beee7b2af20ee764f40b9` as `.2` with Fedora's Cairo GObject headers. All 90 tests passed in the image as a user. The real KWin MCP installer also completed in that image. Bootc lint reported 13 passing checks, one skip and one DNF countme warning. |
 | `cmd_jai0pxmsvkwo` | Staged `.2` through rpm-ostree. The reported RPM delta against the booted `.0` was one addition. |
 | `cmd_jixomvhkkxgf` | Booted the exact `.2` image, logged in to Plasma Wayland, reran the guest smoke checks, and installed KWin MCP as the desktop user. |
+| `cmd_9k36ueoxy9tz`, `cmd_sqnrbjtvw82s` | Gamescope rendered a 60-frame Vulkan sample on llvmpipe. The opt-in Tailscale daemon started and reported NeedsLogin. |
 
 The `.2` amd64 image digest was
 `sha256:bcca4403c5c5a9273765aa2360e688fcc599ecb0c1b2c53b5c0aa8cbc2ad7`.
@@ -40,3 +41,29 @@ Fedora kernel `7.3.7-300.fc45`, Mesa `26.2.8-1.fc45` and Vulkan loader
 `1.4.363.0-1.fc45` in both architectures, Fedora Gamescope `3.16.31-1.fc45`,
 MangoHud `0.8.3~rc1-4.fc45` in both architectures, Steam `1.0.0.87-2.fc45`,
 and Tailscale `1.106.4-1`.
+
+## After cleanup
+
+The cleanup build used `61cfe35483063645b1d24ddec8f6bd415528dd70`. Its
+amd64 image digest was
+`sha256:ddc3ca208836b5a20c52c6258340a3ed557fb92ad0cb53f5c5a8a395542deb4f`.
+The image version was `45.20261207.3`.
+
+| Boat command | Result |
+| --- | --- |
+| `cmd_9xrqdwv9zjlw`, `cmd_tqxoztgdkxt1` | Built the default Containerfile and passed all 61 retained tests in its image as a user. Dependency closure, multilib, both Discover backends, H.264/AAC, Piper and VeriMark image checks passed. Bootc lint completed with 13 checks passed, one skipped and a warning for empty `/var/cache/tailscale` and `/var/lib/alternatives` directories. |
+| `cmd_zhz1uehmbpjr`, `cmd_a5yfcly9fpcp`, `cmd_trgzhxpuxyi1` | The System Update shortcut loaded Discover, which found and staged `.3` while `.2` stayed active. Both shutdown finalization units were active before restart. Discover showed an LVFS metadata rate-limit dialog in the guest. Dismissing it allowed the atomic update to proceed. |
+| `cmd_hs5lapnqbv5s` | Confirmed staged finalization and booted the exact `.3` image with SELinux enforcing. Logged in to Plasma Wayland, reinstalled KWin MCP, rendered the installed Piper mock UI, checked XWayland and the ScreenCast portal, and reran the software Vulkan sample inside Gamescope. |
+| `cmd_hdzbj2ojbr2k` | The installed Discord encoder completed its two-pass CPU encode and produced H.264 and AAC streams. ChatGPT and Discord started in the fresh VM account without an authenticated application session. |
+| `cmd_0pzphzfolbt7`, `cmd_bgmvg9b6inbp`, `cmd_ajmurmbqf1xx` | The Roll Back System launcher selected `.2` while `.3` stayed active. Boot ID `dd13ef5c-3aaf-42cb-b450-90b4ee81e4f5` confirmed `.2` after normal restart, with Plasma Login Manager active and SELinux enforcing. |
+
+The sorted inventory contained 2,088 RPM records with SHA-256
+`c0c9b286728789c90a85a6f28c0115b31c1e4e8d0865f4a9e6ce288277591165`.
+The difference from `.2` was the removal of `kcharselect`, `khelpcenter`,
+`krdp`, `krfb`, `krfb-libs` and `plasma-workspace-wallpapers`. The Fedora
+default wallpaper remains in a separate package.
+
+The guest qualified VM boot, login, software rendering and deployment
+transitions. Physical GPU performance, HDR/VRR, KVM and dual-display behavior,
+G600 writes, and VeriMark enrollment and authentication remain separate.
+Production release provenance and signed-deployment admission also remain open.

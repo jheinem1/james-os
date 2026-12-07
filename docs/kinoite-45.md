@@ -30,7 +30,8 @@ NEVRAs, third-party signing keys, payload digests, builder identity and SBOM.
 Pin the Discord RPM checksum during the release input review. Sign and attest
 the finished image by digest before promoting the update tag. Install a narrowly
 scoped `sigstoreSigned` policy and its trusted key as part of the supported
-installer or migration, use the signature-enforcing rpm-ostree OCI origin, and
+installer or migration, use the signature-enforcing rpm-ostree
+`ostree-image-signed:registry:` origin, and
 test rejection of unsigned or wrong-key updates. The historical GHCR workflow
 signed Bazzite tags after publication. A Kinoite release workflow is pending.
 [Container signature policy](https://github.com/containers/image/blob/main/docs/containers-policy.json.5.md)
