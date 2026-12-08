@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   preview:
-    if: github.repository == 'jheinem1/james-os' && github.actor == 'jheinem1' && github.ref == 'refs/heads/preview/kinoite45-fcb06516'
+    if: github.repository == 'jheinem1/james-os' && github.actor == 'jheinem1' && github.ref == 'refs/heads/preview/kinoite45-fcb06516' && !startsWith(github.event.head_commit.message, 'Promote the qualified Kinoite preview')
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     concurrency: james-os-kinoite-preview-fcb06516
@@ -183,3 +183,45 @@ jobs:
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
           GH_TOKEN: ${{ github.token }}
         run: bash .github/preview/publish.sh
+
+  promote:
+    if: github.repository == 'jheinem1/james-os' && github.actor == 'jheinem1' && github.ref == 'refs/heads/preview/kinoite45-fcb06516' && startsWith(github.event.head_commit.message, 'Promote the qualified Kinoite preview')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency: james-os-kinoite-preview-fcb06516
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+    env:
+      SOURCE_SHA: fcb06516f99368489840e554a0a5fa853bfa9aac
+      BASE_DIGEST: sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013
+      IMAGE_VERSION: '45.20261208.1'
+      CANDIDATE_DIGEST: sha256:0a6227fcd10ed73cae60209e07f348971b2114b5620548d1f4620361b24c26f4
+      QUALIFICATION_RUN: '48142044952'
+      QUALIFICATION_ATTEMPT: '1'
+      QUALIFICATION_JOB: '147746026127'
+      QUALIFICATION_SHA: f336a1b05d14b168062238ee9fd7ddbac5915eb7
+      PREVIEW_REPO: ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+      - name: Install registry verification tools
+        run: |
+          set -euo pipefail
+          source_list="$RUNNER_TEMP/preview-verification.list"
+          echo 'deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe' > "$source_list"
+          options=(-o "Dir::Etc::sourcelist=$source_list" -o Dir::Etc::sourceparts=- -o Acquire::https::Timeout=25)
+          sudo timeout 120 apt-get "${options[@]}" update
+          sudo timeout 180 apt-get "${options[@]}" install -y --no-install-recommends skopeo
+      - name: Verify and promote the exact qualified digest
+        shell: bash
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/preview/promote.sh
