@@ -51,19 +51,12 @@ home.chmod(0o700)
 
 put(etc / "sudoers.d/99-preview-qualification", "qualify ALL=(ALL) NOPASSWD: ALL\n", 0o440)
 put(etc / "plasma-setup-done", "")
-put(etc / "systemd/system/preview-guest-access.service",
-    "[Unit]\nDescription=Enable SSH only in the disposable preview guest\n"
-    "After=firewalld.service\n[Service]\nType=oneshot\n"
-    "ExecStart=-/usr/bin/firewall-cmd --add-service=ssh\n",
+# Fedora runs systemctl preset-all on the first boot of the official QCOW2.
+# A target drop-in survives that pass and the FedoraWorkstation zone allows SSH.
+guest_access = etc / "systemd/system/multi-user.target.d/90-preview-guest.conf"
+put(guest_access, "[Unit]\nWants=sshd.service\n",
     context="systemd_unit_file_t")
-wants = etc / "systemd/system/multi-user.target.wants"
-wants.mkdir(parents=True, exist_ok=True)
-for name, target in {"sshd.service": "/usr/lib/systemd/system/sshd.service",
-                     "preview-guest-access.service": "../preview-guest-access.service"}.items():
-    link = wants / name
-    if not link.is_symlink():
-        link.symlink_to(target)
-        label(link, "systemd_unit_file_t")
+label(guest_access.parent, "systemd_unit_file_t")
 
 # This is a dedicated HTTP fixture behind the QEMU host loopback. Its OCI
 # payload still has to pass the exact repository signature rule below.

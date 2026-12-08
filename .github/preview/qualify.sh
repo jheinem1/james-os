@@ -7,7 +7,7 @@ cd "$WORK/vm"
 
 cleanup() {
     if [[ -s guest.pid ]]; then
-        guest_pid=$(cat guest.pid)
+        guest_pid=$(sudo cat guest.pid)
         if sudo ps -p "$guest_pid" -o args= | grep -Fq 'qemu-system-x86_64'; then
             sudo kill "$guest_pid" 2>/dev/null || true
         fi
@@ -28,7 +28,13 @@ if [[ "$phase" == cleanup ]]; then
     cleanup
     exit
 fi
-trap 'tail -n 100 guest.serial 2>/dev/null || true' ERR
+report_failure() {
+    printf 'VM qualification failed at line %s with exit status %s\n' "$1" "$2" >&2
+    if [[ -e guest.serial ]]; then
+        sudo tail -n 100 guest.serial >&2 || true
+    fi
+}
+trap 'report_failure "$LINENO" "$?"' ERR
 
 ssh_guest() {
     ssh -q -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
