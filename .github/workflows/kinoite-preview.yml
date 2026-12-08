@@ -51,7 +51,7 @@ jobs:
                        -o Acquire::Retries=1 -o Acquire::https::Timeout=25 -o DPkg::Lock::Timeout=20)
           sudo timeout 180 apt-get "${apt_options[@]}" update
           sudo timeout 300 apt-get "${apt_options[@]}" install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo e2fsprogs parted
+            qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo podman e2fsprogs parted
           sudo modprobe nbd max_part=8
           test -b /dev/nbd0
           test "$(cat /sys/module/nbd/parameters/max_part)" -ge 3
@@ -84,24 +84,28 @@ jobs:
             docker logs kinoite-preview-registry >&2
             exit 1
           fi
-          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+          # The runner's classic Docker image store rejects Kinoite's layer
+          # depth. Rootful Podman built this same pinned base in Boat.
+          local_image=localhost/jamesos-kinoite-preview:build
+          sudo podman build --platform linux/amd64 -t "$local_image" \
             --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
             --label "org.opencontainers.image.revision=$SOURCE_SHA" \
-            --output "type=image,name=$FIXTURE/jamesos/unsigned:candidate,push=true,registry.insecure=true" \
             -f "$WORK/source/Containerfile" "$WORK/source"
-          docker builder prune -af
+          sudo podman push --tls-verify=false --digestfile "$WORK/push.digest" \
+            "$local_image" "docker://$FIXTURE/jamesos/unsigned:candidate"
           skopeo inspect --raw --tls-verify=false "docker://$FIXTURE/jamesos/unsigned:candidate" > "$WORK/manifest.json"
           digest=sha256:$(sha256sum "$WORK/manifest.json" | cut -d ' ' -f1)
+          test "$digest" = "$(cat "$WORK/push.digest")"
           jq -e 'has("config") and has("layers")' "$WORK/manifest.json" >/dev/null
           ref="$FIXTURE/jamesos/unsigned@$digest"
-          docker pull "$ref"
-          docker run --rm --network none --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+          sudo podman pull --tls-verify=false "$ref"
+          sudo podman run --rm --network none --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$WORK/source:/source:ro" -w /source "$ref" bash -ec \
             'python3 -m unittest discover -s tests -v; bash tests/test-kwin-installer.sh'
-          docker run --rm --network none "$ref" rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{VENDOR}\n' |
+          sudo podman run --rm --network none "$ref" rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{VENDOR}\n' |
             LC_ALL=C sort > "$WORK/rpms.tsv"
           sha256sum "$WORK/rpms.tsv"
-          docker image rm "$ref"
+          sudo podman system prune -af
           echo "CANDIDATE_DIGEST=$digest" >> "$GITHUB_ENV"
 
       - name: Sign the private fixture for the VM admission test
