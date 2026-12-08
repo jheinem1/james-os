@@ -38,8 +38,6 @@ jobs:
           test -c /dev/kvm
           sudo test -r /dev/kvm
           sudo test -w /dev/kvm
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/swift
-          sudo install -d -o "$(id -u)" -g "$(id -g)" "$RUNNER_TOOL_CACHE"
           # The runner's regional HTTP mirror timed out on the QEMU packages.
           sources="$RUNNER_TEMP/kinoite-preview.list"
           cat > "$sources" <<'APT'
@@ -51,7 +49,7 @@ jobs:
                        -o Acquire::Retries=1 -o Acquire::https::Timeout=25 -o DPkg::Lock::Timeout=20)
           sudo timeout 180 apt-get "${apt_options[@]}" update
           sudo timeout 300 apt-get "${apt_options[@]}" install -y --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo podman e2fsprogs parted
+            qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo e2fsprogs parted
           sudo modprobe nbd max_part=8
           test -b /dev/nbd0
           test "$(cat /sys/module/nbd/parameters/max_part)" -ge 3
@@ -74,38 +72,60 @@ jobs:
         with:
           cosign-release: v3.1.6
 
-      - name: Build the candidate and check dependencies
+      - name: Start the isolated registry with the containerd image store
         shell: bash
         run: |
           set -euo pipefail
+          # Enable the same image store that handled the Kinoite layer depth in Boat.
+          if sudo test -s /etc/docker/daemon.json; then
+            sudo cat /etc/docker/daemon.json
+          else
+            printf '{}\n'
+          fi | jq '.features["containerd-snapshotter"] = true' > "$WORK/docker-daemon.json"
+          sudo install -Dm0644 "$WORK/docker-daemon.json" /etc/docker/daemon.json
+          sudo systemctl restart docker
+          docker info --format '{{ .DriverStatus }}' | grep -F io.containerd.snapshotter.v1
           docker run -d --name kinoite-preview-registry -p 127.0.0.1:5090:5000 \
             docker.io/library/registry@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
           if ! curl -fsS --max-time 5 --retry 12 --retry-all-errors --retry-delay 2 "http://$FIXTURE/v2/"; then
             docker logs kinoite-preview-registry >&2
             exit 1
           fi
-          # The runner's classic Docker image store rejects Kinoite's layer
-          # depth. Rootful Podman built this same pinned base in Boat.
-          local_image=localhost/jamesos-kinoite-preview:build
-          sudo podman build --platform linux/amd64 -t "$local_image" \
+
+      - name: Build the reviewed Kinoite candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --tag "$FIXTURE/jamesos/unsigned:candidate" \
             --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
             --label "org.opencontainers.image.revision=$SOURCE_SHA" \
             -f "$WORK/source/Containerfile" "$WORK/source"
-          sudo podman push --tls-verify=false --digestfile "$WORK/push.digest" \
-            "$local_image" "docker://$FIXTURE/jamesos/unsigned:candidate"
+
+      - name: Export the candidate digest and check dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker push "$FIXTURE/jamesos/unsigned:candidate"
           skopeo inspect --raw --tls-verify=false "docker://$FIXTURE/jamesos/unsigned:candidate" > "$WORK/manifest.json"
           digest=sha256:$(sha256sum "$WORK/manifest.json" | cut -d ' ' -f1)
-          test "$digest" = "$(cat "$WORK/push.digest")"
+          docker image inspect "$FIXTURE/jamesos/unsigned:candidate" --format '{{json .RepoDigests}}' |
+            jq -e --arg ref "$FIXTURE/jamesos/unsigned@$digest" 'index($ref) != null'
+          if jq -e 'has("manifests")' "$WORK/manifest.json" >/dev/null; then
+            digest=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] |
+              select(length == 1) | .[0].digest' "$WORK/manifest.json")
+            skopeo inspect --raw --tls-verify=false "docker://$FIXTURE/jamesos/unsigned@$digest" > "$WORK/manifest.json"
+            test "$digest" = "sha256:$(sha256sum "$WORK/manifest.json" | cut -d ' ' -f1)"
+          fi
           jq -e 'has("config") and has("layers")' "$WORK/manifest.json" >/dev/null
           ref="$FIXTURE/jamesos/unsigned@$digest"
-          sudo podman pull --tls-verify=false "$ref"
-          sudo podman run --rm --network none --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+          docker pull "$ref"
+          docker run --rm --network none --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
             -v "$WORK/source:/source:ro" -w /source "$ref" bash -ec \
             'python3 -m unittest discover -s tests -v; bash tests/test-kwin-installer.sh'
-          sudo podman run --rm --network none "$ref" rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{VENDOR}\n' |
+          docker run --rm --network none "$ref" rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{VENDOR}\n' |
             LC_ALL=C sort > "$WORK/rpms.tsv"
           sha256sum "$WORK/rpms.tsv"
-          sudo podman system prune -af
           echo "CANDIDATE_DIGEST=$digest" >> "$GITHUB_ENV"
 
       - name: Sign the private fixture for the VM admission test
