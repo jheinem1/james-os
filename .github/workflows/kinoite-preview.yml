@@ -80,7 +80,10 @@ jobs:
           set -euo pipefail
           docker run -d --name kinoite-preview-registry -p 127.0.0.1:5090:5000 \
             docker.io/library/registry@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
-          curl -fsS --retry 8 --retry-connrefused "http://$FIXTURE/v2/"
+          if ! curl -fsS --max-time 5 --retry 12 --retry-all-errors --retry-delay 2 "http://$FIXTURE/v2/"; then
+            docker logs kinoite-preview-registry >&2
+            exit 1
+          fi
           docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
             --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
             --label "org.opencontainers.image.revision=$SOURCE_SHA" \
