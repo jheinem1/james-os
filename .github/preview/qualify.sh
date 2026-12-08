@@ -70,13 +70,18 @@ if [[ "$phase" == baseline ]]; then
     cosign verify --key "$WORK/source/cosign.pub" "$bazzite" |
         jq -e --arg digest "$BAZZITE_DIGEST" 'any(.[]; .critical.image["docker-manifest-digest"] == $digest)'
 
-    base=https://download.fedoraproject.org/pub/fedora/linux/releases/45/Kinoite/x86_64/images
+    base=https://dl.fedoraproject.org/pub/fedora/linux/releases/45/Kinoite/x86_64/images
     image=Fedora-Kinoite-QCOW-45-1.4.x86_64.qcow2
     curl -fLSs --retry 2 "$base/Fedora-Kinoite-45-1.4-x86_64-CHECKSUM" -o CHECKSUM
     curl -fLSs --retry 2 https://fedoraproject.org/fedora.gpg -o fedora.gpg
     gpgv --status-fd 1 --keyring "$PWD/fedora.gpg" CHECKSUM |
         grep -E '^\[GNUPG:\] VALIDSIG 4F50A6114CD5C6976A7F1179655A4B02F577861E '
-    curl -fLSs --retry 2 "$base/$image" -o "$image"
+    echo 'Downloading the pinned Fedora Kinoite disk'
+    download=(curl -fLSs --connect-timeout 15 --max-time 420 --speed-limit 1048576 --speed-time 35)
+    if ! "${download[@]}" "$base/$image" -o "$image"; then
+        mirror=https://mirror.math.princeton.edu/pub/fedora/linux/releases/45/Kinoite/x86_64/images
+        "${download[@]}" --continue-at - "$mirror/$image" -o "$image"
+    fi
     printf '%s  %s\n' 9ec62e29464258487cb1b9a5f955add03eb8cc69f4500d85f13c0e8ac2b0322a "$image" | sha256sum -c
 
     qemu-img create -f qcow2 -F qcow2 -b "$image" guest.qcow2 48G
@@ -108,15 +113,18 @@ if [[ "$phase" == baseline ]]; then
         -serial file:guest.serial -qmp unix:guest.qmp,server=on,wait=off -daemonize -pidfile guest.pid
     sudo python3 "$scripts/qmp.py" guest.qmp kvm
 
-    echo "Fedora fixture boot ID $(wait_boot)"
+    fedora_boot=$(wait_boot)
+    echo "Fedora fixture boot ID $fedora_boot"
     ssh_guest sudo rpm-ostree rebase "ostree-unverified-registry:$bazzite"
     expect_deployment staged "$BAZZITE_DIGEST"
-    echo "Bazzite boot ID $(reboot_guest)"
+    bazzite_boot=$(reboot_guest)
+    echo "Bazzite boot ID $bazzite_boot"
     expect_deployment booted "$BAZZITE_DIGEST"
 
     # Reproduce the physical deployment's locally regenerated initramfs.
     ssh_guest sudo rpm-ostree initramfs --enable
-    echo "Bazzite with regenerated initramfs boot ID $(reboot_guest)"
+    bazzite_boot=$(reboot_guest)
+    echo "Bazzite with regenerated initramfs boot ID $bazzite_boot"
     expect_deployment booted "$BAZZITE_DIGEST"
     status | jq -e 'any(.deployments[]; .booted and ."regenerate-initramfs" == true)'
     index=$(status | jq -er '.deployments | to_entries[] | select(.value.booted) | .key')
