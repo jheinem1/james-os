@@ -136,6 +136,18 @@ if [[ "$phase" == baseline ]]; then
     index=$(status | jq -er '.deployments | to_entries[] | select(.value.booted) | .key')
     ssh_guest sudo ostree admin pin "$index"
     expect_deployment pinned "$BAZZITE_DIGEST"
+
+    # rpm-ostree signed mode requires a fail-closed default even when the
+    # destination repository already has its own explicit signature rule.
+    ssh_guest sudo bash -se <<'GUEST'
+policy=/etc/containers/policy.json
+updated=$(mktemp /etc/containers/.preview-policy.XXXXXX)
+trap 'rm -f "$updated"' EXIT
+jq '.default = [{"type":"reject"}]' "$policy" > "$updated"
+chmod --reference="$policy" "$updated"
+chcon --reference="$policy" "$updated"
+mv -- "$updated" "$policy"
+GUEST
     exit
 fi
 
@@ -152,7 +164,7 @@ if ssh_guest sudo rpm-ostree rebase \
     exit 1
 fi
 cat unsigned.log
-grep -Eqi 'signature|signed' unsigned.log
+grep -Eqi 'no signatures? (exists?|found)|signature was required|missing (a )?signature' unsigned.log
 status | jq -e 'all(.deployments[]; .staged != true)'
 
 ssh_guest sudo rpm-ostree rebase \
