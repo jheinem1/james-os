@@ -1,0 +1,122 @@
+name: Qualify and sign Kinoite preview
+
+on:
+  push:
+    branches: [preview/kinoite45-fcb06516]
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: github.repository == 'jheinem1/james-os' && github.actor == 'jheinem1' && github.ref == 'refs/heads/preview/kinoite45-fcb06516'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    concurrency: james-os-kinoite-preview-fcb06516
+    permissions:
+      contents: read
+      packages: write
+    env:
+      SOURCE_SHA: fcb06516f99368489840e554a0a5fa853bfa9aac
+      BASE_DIGEST: sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013
+      BAZZITE_DIGEST: sha256:8166ccd60223d33ff4d8301a9ba0e4ffc0cf342bd6614db6be30de577cbc3ac3
+      IMAGE_VERSION: '45.20261208.1'
+      FIXTURE: 127.0.0.1:5090
+      GUEST_FIXTURE: 10.0.2.2:5090
+      PREVIEW_REPO: ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check isolated runner and pin the reviewed source
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo test -r /dev/kvm
+          sudo test -w /dev/kvm
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/swift
+          sudo install -d -o "$(id -u)" -g "$(id -g)" "$RUNNER_TOOL_CACHE"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo e2fsprogs parted
+          sudo modprobe nbd max_part=8
+          test -b /dev/nbd0
+          df -h "$RUNNER_TEMP"
+          available=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
+          ((available >= 40 * 1024 ** 3))
+          work="$RUNNER_TEMP/kinoite-preview"
+          mkdir -p "$work/source" "$work/registries"
+          git diff --quiet
+          git merge-base --is-ancestor "$SOURCE_SHA" "$GITHUB_SHA"
+          git archive "$SOURCE_SHA" | tar -x -C "$work/source"
+          test "$(grep -Fc "FROM quay.io/fedora-ostree-desktops/kinoite@${BASE_DIGEST}" "$work/source/Containerfile")" = 2
+          cmp cosign.pub "$work/source/cosign.pub"
+          echo "WORK=$work" >> "$GITHUB_ENV"
+          echo "OCI_AUTH=$work/registry-auth.json" >> "$GITHUB_ENV"
+          echo "PREVIEW_TAG=kinoite45-fcb06516-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_ENV"
+
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.6
+
+      - name: Build the candidate and check dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name kinoite-preview-registry -p 127.0.0.1:5090:5000 \
+            docker.io/library/registry@sha256:29172d09b5bc18e830ee72cb587f969766f6305b479daacab52575e1bbc27469
+          curl -fsS --retry 8 --retry-connrefused "http://$FIXTURE/v2/"
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
+            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+            --output "type=image,name=$FIXTURE/jamesos/unsigned:candidate,push=true,registry.insecure=true" \
+            -f "$WORK/source/Containerfile" "$WORK/source"
+          docker builder prune -af
+          skopeo inspect --raw --tls-verify=false "docker://$FIXTURE/jamesos/unsigned:candidate" > "$WORK/manifest.json"
+          digest=sha256:$(sha256sum "$WORK/manifest.json" | cut -d ' ' -f1)
+          jq -e 'has("config") and has("layers")' "$WORK/manifest.json" >/dev/null
+          ref="$FIXTURE/jamesos/unsigned@$digest"
+          docker pull "$ref"
+          docker run --rm --network none --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
+            -v "$WORK/source:/source:ro" -w /source "$ref" bash -ec \
+            'python3 -m unittest discover -s tests -v; bash tests/test-kwin-installer.sh'
+          docker run --rm --network none "$ref" rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{VENDOR}\n' |
+            LC_ALL=C sort > "$WORK/rpms.tsv"
+          sha256sum "$WORK/rpms.tsv"
+          docker image rm "$ref"
+          echo "CANDIDATE_DIGEST=$digest" >> "$GITHUB_ENV"
+
+      - name: Sign the private fixture for the VM admission test
+        shell: bash
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$COSIGN_PRIVATE_KEY"
+          umask 077
+          key=$(mktemp "$WORK/fixture-key.XXXXXX")
+          passphrase=$(mktemp "$WORK/fixture-passphrase.XXXXXX")
+          trap 'rm -f "$key" "$passphrase"' EXIT
+          printf '%s' "$COSIGN_PRIVATE_KEY" > "$key"
+          printf '\n' > "$passphrase"
+          printf 'docker:\n  "%s":\n    use-sigstore-attachments: true\n' "$FIXTURE" > "$WORK/registries/fixture.yaml"
+          skopeo --registries.d "$WORK/registries" copy --preserve-digests \
+            --src-tls-verify=false --dest-tls-verify=false \
+            --sign-by-sigstore-private-key "$key" --sign-passphrase-file "$passphrase" \
+            --sign-identity "$GUEST_FIXTURE/jamesos/signed@$CANDIDATE_DIGEST" \
+            "docker://$FIXTURE/jamesos/unsigned@$CANDIDATE_DIGEST" \
+            "docker://$FIXTURE/jamesos/signed:candidate"
+
+      - name: Qualify signed Bazzite to exact Kinoite and rollback
+        shell: bash
+        run: bash .github/preview/qualify.sh
+
+      - name: Publish and verify the isolated signed preview
+        shell: bash
+        env:
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/preview/publish.sh
