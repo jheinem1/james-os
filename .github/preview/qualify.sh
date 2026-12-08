@@ -179,7 +179,7 @@ echo "Kinoite boot ID $kinoite_boot"
 expect_deployment booted "$CANDIDATE_DIGEST"
 expect_deployment pinned "$BAZZITE_DIGEST"
 status | jq -e --arg version "$IMAGE_VERSION" 'any(.deployments[]; .booted and .version == $version and ."regenerate-initramfs" == true)'
-ssh_guest 'test "$(getenforce)" = Enforcing; systemctl is-active plasmalogin.service; test -c /dev/ntsync; uname -r; df -BM /boot /boot/efi'
+ssh_guest 'set -eu; state=$(getenforce); test "$state" = Enforcing; echo "$state"; systemctl is-active plasmalogin.service; test -c /dev/ntsync; ls -l /dev/ntsync; uname -r; df -BM /boot /boot/efi'
 boot_bytes=$(ssh_guest 'k="$(uname -r)"; for d in /boot/ostree/*; do if test -f "$d/vmlinuz-$k" && test -s "$d/initramfs-$k.img"; then stat -c %s "$d/vmlinuz-$k" "$d/initramfs-$k.img"; fi; done' |
     awk '{n+=$1} END {print n+0}')
 # The physical preflight had 361 MiB free before adding a deployment.
@@ -206,7 +206,7 @@ rollback_boot=$(reboot_guest)
 echo "Rollback boot ID $rollback_boot"
 expect_deployment booted "$BAZZITE_DIGEST"
 expect_deployment pinned "$BAZZITE_DIGEST"
-ssh_guest 'systemctl is-active plasmalogin.service; test "$(getenforce)" = Enforcing; uname -r'
+ssh_guest 'set -eu; systemctl is-active plasmalogin.service; state=$(getenforce); test "$state" = Enforcing; echo "$state"; uname -r'
 jq -n --arg candidate "$CANDIDATE_DIGEST" --arg bazzite "$BAZZITE_DIGEST" \
     --arg boot "$kinoite_boot" --arg rollback "$rollback_boot" --argjson bootBytes "$boot_bytes" \
     '{candidate:$candidate, bazziteBaseline:$bazzite, kinoiteBootId:$boot, rollbackBootId:$rollback,

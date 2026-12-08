@@ -72,6 +72,12 @@ jobs:
         with:
           cosign-release: v3.1.6
 
+      - name: Check preview registry visibility and tag availability
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/preview/publish.sh preflight
+
       - name: Boot and pin the verified Bazzite fixture
         shell: bash
         run: bash .github/preview/qualify.sh baseline

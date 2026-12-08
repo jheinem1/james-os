@@ -1,27 +1,39 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-jq -e --arg digest "$CANDIDATE_DIGEST" \
-    '.candidate == $digest and .kvm and .unsignedRejected and .signedAdmission and
-     .passwordWaylandLogin and .rollback and .baselinePinned and .selinuxEnforcing' \
-    "$WORK/qualification.json" >/dev/null
+mode=${1:-publish}
+case "$mode" in
+    preflight) ;;
+    publish)
+        jq -e --arg digest "$CANDIDATE_DIGEST" \
+            '.candidate == $digest and .kvm and .unsignedRejected and .signedAdmission and
+             .passwordWaylandLogin and .rollback and .baselinePinned and .selinuxEnforcing' \
+            "$WORK/qualification.json" >/dev/null
+        test -n "$COSIGN_PRIVATE_KEY"
+        ;;
+    *) exit 2 ;;
+esac
 test "$PREVIEW_REPO" = ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516
 test "$PREVIEW_TAG" = "kinoite45-fcb06516-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-test -n "$COSIGN_PRIVATE_KEY"
 umask 077
-key=$(mktemp "$WORK/release-key.XXXXXX")
-passphrase=$(mktemp "$WORK/release-passphrase.XXXXXX")
-trap 'rm -f "$key" "$passphrase" "$OCI_AUTH"; docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-printf '%s' "$COSIGN_PRIVATE_KEY" > "$key"
-printf '\n' > "$passphrase"
+key=''
+passphrase=''
+cleanup() {
+    if [[ -n "$key" ]]; then rm -f "$key"; fi
+    if [[ -n "$passphrase" ]]; then rm -f "$passphrase"; fi
+    rm -f "$OCI_AUTH"
+    docker logout ghcr.io >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
 printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 cp "$HOME/.docker/config.json" "$OCI_AUTH"
 
 package="users/jheinem1/packages/container/${PREVIEW_REPO##*/}"
 if gh api "$package" > "$WORK/package.json" 2>"$WORK/package-error"; then
-    jq -e '.visibility == "private"' "$WORK/package.json" >/dev/null
+    jq -e '.visibility == "private"' "$WORK/package.json" >/dev/null ||
+        { echo 'The preview package is not private' >&2; exit 1; }
 else
-    grep -Fq 'HTTP 404' "$WORK/package-error"
+    grep -Fq 'HTTP 404' "$WORK/package-error" || { cat "$WORK/package-error" >&2; exit 1; }
 fi
 
 assert_new_tag() {
@@ -38,6 +50,15 @@ assert_new_tag() {
 quarantine="candidate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
 assert_new_tag "$quarantine"
 assert_new_tag "$PREVIEW_TAG"
+if [[ "$mode" == preflight ]]; then
+    echo 'Preview package visibility and unused tags checked'
+    exit
+fi
+
+key=$(mktemp "$WORK/release-key.XXXXXX")
+passphrase=$(mktemp "$WORK/release-passphrase.XXXXXX")
+printf '%s' "$COSIGN_PRIVATE_KEY" > "$key"
+printf '\n' > "$passphrase"
 printf 'docker:\n  "%s":\n    use-sigstore-attachments: true\n' "$PREVIEW_REPO" \
     > "$WORK/registries/ghcr.yaml"
 
