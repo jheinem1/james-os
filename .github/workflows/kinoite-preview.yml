@@ -72,6 +72,10 @@ jobs:
         with:
           cosign-release: v3.1.6
 
+      - name: Boot and pin the verified Bazzite fixture
+        shell: bash
+        run: bash .github/preview/qualify.sh baseline
+
       - name: Start the isolated registry with the containerd image store
         shell: bash
         run: |
@@ -160,7 +164,12 @@ jobs:
 
       - name: Qualify signed Bazzite to exact Kinoite and rollback
         shell: bash
-        run: bash .github/preview/qualify.sh
+        run: bash .github/preview/qualify.sh qualify
+
+      - name: Remove the disposable guest and its credentials
+        if: always() && env.WORK != ''
+        shell: bash
+        run: bash .github/preview/qualify.sh cleanup
 
       - name: Publish and verify the isolated signed preview
         shell: bash

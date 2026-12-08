@@ -7,7 +7,11 @@ cd "$WORK/vm"
 
 cleanup() {
     if [[ -s guest.pid ]]; then
-        sudo kill "$(cat guest.pid)" 2>/dev/null || true
+        guest_pid=$(cat guest.pid)
+        if sudo ps -p "$guest_pid" -o args= | grep -Fq 'qemu-system-x86_64'; then
+            sudo kill "$guest_pid" 2>/dev/null || true
+        fi
+        sudo rm -f guest.pid
     fi
     if mountpoint -q root; then
         sudo umount root
@@ -19,49 +23,12 @@ cleanup() {
     if [[ -e guest.qcow2 ]]; then sudo rm -f guest.qcow2; fi
     rm -f Fedora-Kinoite-QCOW-45-1.4.x86_64.qcow2
 }
-trap cleanup EXIT
+phase=${1:?Use baseline, qualify, or cleanup}
+if [[ "$phase" == cleanup ]]; then
+    cleanup
+    exit
+fi
 trap 'tail -n 100 guest.serial 2>/dev/null || true' ERR
-
-# Reuse the public pending-desktop digest as the Bazzite baseline. The real
-# machine is outside this workflow.
-bazzite="ghcr.io/jheinem1/james-os@$BAZZITE_DIGEST"
-cosign verify --key "$WORK/source/cosign.pub" "$bazzite" |
-    jq -e --arg digest "$BAZZITE_DIGEST" 'any(.[]; .critical.image["docker-manifest-digest"] == $digest)'
-
-base=https://download.fedoraproject.org/pub/fedora/linux/releases/45/Kinoite/x86_64/images
-image=Fedora-Kinoite-QCOW-45-1.4.x86_64.qcow2
-curl -fLSs --retry 2 "$base/Fedora-Kinoite-45-1.4-x86_64-CHECKSUM" -o CHECKSUM
-curl -fLSs --retry 2 https://fedoraproject.org/fedora.gpg -o fedora.gpg
-gpgv --status-fd 1 --keyring "$PWD/fedora.gpg" CHECKSUM |
-    grep -E '^\[GNUPG:\] VALIDSIG 4F50A6114CD5C6976A7F1179655A4B02F577861E '
-curl -fLSs --retry 2 "$base/$image" -o "$image"
-printf '%s  %s\n' 9ec62e29464258487cb1b9a5f955add03eb8cc69f4500d85f13c0e8ac2b0322a "$image" | sha256sum -c
-
-qemu-img create -f qcow2 -F qcow2 -b "$image" guest.qcow2 48G
-sudo qemu-nbd -c /dev/nbd0 guest.qcow2
-sudo partprobe /dev/nbd0
-sudo udevadm settle
-sudo growpart /dev/nbd0 3
-sudo resize2fs /dev/nbd0p3
-mkdir root
-sudo mount /dev/nbd0p3 root
-umask 077
-openssl rand -hex 8 > guest-password
-openssl passwd -6 -stdin < guest-password > "$WORK/guest-password-hash"
-ssh-keygen -q -t ed25519 -N '' -f "$WORK/guest-key"
-sudo python3 "$scripts/prepare-guest.py" root "$WORK" "$GUEST_FIXTURE"
-sudo umount root
-sudo qemu-nbd -d /dev/nbd0
-
-cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
-sudo qemu-system-x86_64 -accel kvm -machine q35 -cpu host -smp 3 -m 5120 \
-    -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
-    -drive if=pflash,format=raw,file=vars.fd \
-    -drive if=virtio,format=qcow2,file=guest.qcow2 \
-    -device virtio-vga -display none \
-    -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 \
-    -serial file:guest.serial -qmp unix:guest.qmp,server=on,wait=off -daemonize -pidfile guest.pid
-sudo python3 "$scripts/qmp.py" guest.qmp kvm
 
 ssh_guest() {
     ssh -q -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=accept-new \
@@ -96,19 +63,70 @@ expect_deployment() {
         'any(.deployments[]; .[$field] == true and ."container-image-reference-digest" == $digest)'
 }
 
-echo "Fedora fixture boot ID $(wait_boot)"
-ssh_guest sudo rpm-ostree rebase "ostree-unverified-registry:$bazzite"
-expect_deployment staged "$BAZZITE_DIGEST"
-echo "Bazzite boot ID $(reboot_guest)"
-expect_deployment booted "$BAZZITE_DIGEST"
+if [[ "$phase" == baseline ]]; then
+    # Reuse the public pending-desktop digest as the Bazzite baseline. The real
+    # machine is outside this workflow.
+    bazzite="ghcr.io/jheinem1/james-os@$BAZZITE_DIGEST"
+    cosign verify --key "$WORK/source/cosign.pub" "$bazzite" |
+        jq -e --arg digest "$BAZZITE_DIGEST" 'any(.[]; .critical.image["docker-manifest-digest"] == $digest)'
 
-# Reproduce the physical deployment's locally regenerated initramfs.
-ssh_guest sudo rpm-ostree initramfs --enable
-echo "Bazzite with regenerated initramfs boot ID $(reboot_guest)"
+    base=https://download.fedoraproject.org/pub/fedora/linux/releases/45/Kinoite/x86_64/images
+    image=Fedora-Kinoite-QCOW-45-1.4.x86_64.qcow2
+    curl -fLSs --retry 2 "$base/Fedora-Kinoite-45-1.4-x86_64-CHECKSUM" -o CHECKSUM
+    curl -fLSs --retry 2 https://fedoraproject.org/fedora.gpg -o fedora.gpg
+    gpgv --status-fd 1 --keyring "$PWD/fedora.gpg" CHECKSUM |
+        grep -E '^\[GNUPG:\] VALIDSIG 4F50A6114CD5C6976A7F1179655A4B02F577861E '
+    curl -fLSs --retry 2 "$base/$image" -o "$image"
+    printf '%s  %s\n' 9ec62e29464258487cb1b9a5f955add03eb8cc69f4500d85f13c0e8ac2b0322a "$image" | sha256sum -c
+
+    qemu-img create -f qcow2 -F qcow2 -b "$image" guest.qcow2 48G
+    sudo qemu-nbd -c /dev/nbd0 guest.qcow2
+    sudo partprobe /dev/nbd0
+    sudo udevadm settle
+    sudo growpart /dev/nbd0 3
+    fsck_status=0
+    sudo e2fsck -pf /dev/nbd0p3 || fsck_status=$?
+    ((fsck_status <= 1))
+    sudo resize2fs /dev/nbd0p3
+    mkdir root
+    sudo mount /dev/nbd0p3 root
+    umask 077
+    openssl rand -hex 8 > guest-password
+    openssl passwd -6 -stdin < guest-password > "$WORK/guest-password-hash"
+    ssh-keygen -q -t ed25519 -N '' -f "$WORK/guest-key"
+    sudo python3 "$scripts/prepare-guest.py" root "$WORK" "$GUEST_FIXTURE"
+    sudo umount root
+    sudo qemu-nbd -d /dev/nbd0
+
+    cp /usr/share/OVMF/OVMF_VARS_4M.fd vars.fd
+    sudo qemu-system-x86_64 -accel kvm -machine q35 -cpu host -smp 3 -m 5120 \
+        -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd \
+        -drive if=pflash,format=raw,file=vars.fd \
+        -drive if=virtio,format=qcow2,file=guest.qcow2 \
+        -device virtio-vga -display none \
+        -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=net0 \
+        -serial file:guest.serial -qmp unix:guest.qmp,server=on,wait=off -daemonize -pidfile guest.pid
+    sudo python3 "$scripts/qmp.py" guest.qmp kvm
+
+    echo "Fedora fixture boot ID $(wait_boot)"
+    ssh_guest sudo rpm-ostree rebase "ostree-unverified-registry:$bazzite"
+    expect_deployment staged "$BAZZITE_DIGEST"
+    echo "Bazzite boot ID $(reboot_guest)"
+    expect_deployment booted "$BAZZITE_DIGEST"
+
+    # Reproduce the physical deployment's locally regenerated initramfs.
+    ssh_guest sudo rpm-ostree initramfs --enable
+    echo "Bazzite with regenerated initramfs boot ID $(reboot_guest)"
+    expect_deployment booted "$BAZZITE_DIGEST"
+    status | jq -e 'any(.deployments[]; .booted and ."regenerate-initramfs" == true)'
+    index=$(status | jq -er '.deployments | to_entries[] | select(.value.booted) | .key')
+    ssh_guest sudo ostree admin pin "$index"
+    expect_deployment pinned "$BAZZITE_DIGEST"
+    exit
+fi
+
+test "$phase" = qualify
 expect_deployment booted "$BAZZITE_DIGEST"
-status | jq -e 'any(.deployments[]; .booted and ."regenerate-initramfs" == true)'
-index=$(status | jq -er '.deployments | to_entries[] | select(.value.booted) | .key')
-ssh_guest sudo ostree admin pin "$index"
 expect_deployment pinned "$BAZZITE_DIGEST"
 
 # The unsigned repository holds the same bytes and is subject to the same
