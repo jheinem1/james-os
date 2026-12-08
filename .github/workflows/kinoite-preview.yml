@@ -98,7 +98,8 @@ jobs:
           set -euo pipefail
           for attempt in 1 2 3; do
             if docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-                --tag "$FIXTURE/jamesos/unsigned:candidate" \
+                --output "type=image,name=$FIXTURE/jamesos/unsigned:candidate,push=true,oci-mediatypes=true,compression=gzip,force-compression=true,registry.insecure=true" \
+                --metadata-file "$WORK/build-metadata.json" \
                 --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
                 --label "org.opencontainers.image.revision=$SOURCE_SHA" \
                 -f "$WORK/source/Containerfile" "$WORK/source" 2>&1 | tee "$WORK/build.log"; then
@@ -115,18 +116,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker push "$FIXTURE/jamesos/unsigned:candidate"
           skopeo inspect --raw --tls-verify=false "docker://$FIXTURE/jamesos/unsigned:candidate" > "$WORK/manifest.json"
           digest=sha256:$(sha256sum "$WORK/manifest.json" | cut -d ' ' -f1)
-          docker image inspect "$FIXTURE/jamesos/unsigned:candidate" --format '{{json .RepoDigests}}' |
-            jq -e --arg ref "$FIXTURE/jamesos/unsigned@$digest" 'index($ref) != null'
+          test "$digest" = "$(jq -er '.["containerimage.digest"]' "$WORK/build-metadata.json")"
           if jq -e 'has("manifests")' "$WORK/manifest.json" >/dev/null; then
             digest=$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] |
               select(length == 1) | .[0].digest' "$WORK/manifest.json")
             skopeo inspect --raw --tls-verify=false "docker://$FIXTURE/jamesos/unsigned@$digest" > "$WORK/manifest.json"
             test "$digest" = "sha256:$(sha256sum "$WORK/manifest.json" | cut -d ' ' -f1)"
           fi
-          jq -e 'has("config") and has("layers")' "$WORK/manifest.json" >/dev/null
+          jq -e 'has("config") and all(.layers[]; .mediaType == "application/vnd.oci.image.layer.v1.tar+gzip")' \
+            "$WORK/manifest.json" >/dev/null
           ref="$FIXTURE/jamesos/unsigned@$digest"
           docker pull "$ref"
           docker run --rm --network none --user 1000:1000 -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
