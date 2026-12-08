@@ -40,10 +40,22 @@ jobs:
           sudo test -w /dev/kvm
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/swift
           sudo install -d -o "$(id -u)" -g "$(id -g)" "$RUNNER_TOOL_CACHE"
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo e2fsprogs parted
+          # The runner's regional HTTP mirror timed out on the QEMU packages.
+          sources="$RUNNER_TEMP/kinoite-preview.list"
+          cat > "$sources" <<'APT'
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble main universe
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://archive.ubuntu.com/ubuntu noble-updates main universe
+          deb [signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] https://security.ubuntu.com/ubuntu noble-security main universe
+          APT
+          apt_options=(-o "Dir::Etc::sourcelist=$sources" -o Dir::Etc::sourceparts=-
+                       -o Acquire::Retries=1 -o Acquire::https::Timeout=25 -o DPkg::Lock::Timeout=20)
+          sudo timeout 180 apt-get "${apt_options[@]}" update
+          sudo timeout 300 apt-get "${apt_options[@]}" install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf cloud-guest-utils skopeo e2fsprogs parted
           sudo modprobe nbd max_part=8
           test -b /dev/nbd0
+          test "$(cat /sys/module/nbd/parameters/max_part)" -ge 3
+          skopeo copy --help | grep -F -- --sign-identity
           df -h "$RUNNER_TEMP"
           available=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -1)
           ((available >= 40 * 1024 ** 3))
