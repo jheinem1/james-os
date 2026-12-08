@@ -79,7 +79,9 @@ put(etc / "containers/preview-qualification.pub", (work / "source/cosign.pub").r
 # Refuse changes to the physical workstation. This policy exists only on the
 # disposable Fedora fixture and follows its own rpm-ostree deployments.
 policy = etc / "containers/policy.json"
-data = json.loads(policy.read_text())
+vendor_policy = deployments[0] / "usr/share/containers/policy.json"
+policy_source = policy if policy.exists() else vendor_policy
+data = json.loads(policy_source.read_text())
 docker = data.setdefault("transports", {}).setdefault("docker", {})
 for repository in (f"{registry}/jamesos/signed", f"{registry}/jamesos/unsigned"):
     docker[repository] = [{
