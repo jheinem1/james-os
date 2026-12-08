@@ -96,11 +96,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
-            --tag "$FIXTURE/jamesos/unsigned:candidate" \
-            --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
-            --label "org.opencontainers.image.revision=$SOURCE_SHA" \
-            -f "$WORK/source/Containerfile" "$WORK/source"
+          for attempt in 1 2 3; do
+            if docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+                --tag "$FIXTURE/jamesos/unsigned:candidate" \
+                --build-arg "JAMES_OS_VERSION=$IMAGE_VERSION" \
+                --label "org.opencontainers.image.revision=$SOURCE_SHA" \
+                -f "$WORK/source/Containerfile" "$WORK/source" 2>&1 | tee "$WORK/build.log"; then
+              exit 0
+            fi
+            if ((attempt == 3)) || ! grep -q 'Unable to validate zchunk checksums' "$WORK/build.log"; then
+              exit 1
+            fi
+            echo 'Fedora mirror returned inconsistent metadata. Retrying with signature and checksum checks enabled.'
+            sleep 30
+          done
 
       - name: Export the candidate digest and check dependencies
         shell: bash
