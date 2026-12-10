@@ -3,17 +3,37 @@
 set -euo pipefail
 
 repository=jheinem1/kwin-mcp-mcp2
-version=0.7.1+mcp2.jamesos.1
-source_commit=957f6c8d743a074e42096dc00402108f7da86d78
-wheel=kwin_mcp-0.7.1+mcp2.jamesos.1-py3-none-any.whl
-sha256=16b3fb80bfce30551cad42006ca229dd5387bcdf2b87d9a41860906429bef30e
+version=0.7.1+mcp2.jamesos.2
+source_commit=9e4c3d25d1c693aaac5295fb258135c9aea3cdf6
+wheel=kwin_mcp-0.7.1+mcp2.jamesos.2-py3-none-any.whl
+sha256=421990702cf91dfcb1fa023f434ea9af6adb6388d72cf99adebde00ec16be695
 
-if [[ "${1:-}" == --version ]]; then
+if [[ $# == 1 && $1 == --version ]]; then
   printf '%s (%s @ %s)\n' "$version" "$repository" "$source_commit"
   exit 0
 fi
-if (( $# )); then
-  echo "Usage: james-os-install-kwin-mcp [--version]" >&2
+
+# A checkout uses its own wheel; the installed helper uses the image copy.
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+if [[ -d "$script_dir/kwin-mcp" ]]; then
+  wheel_path="$script_dir/kwin-mcp/$wheel"
+else
+  wheel_path="/usr/share/james-os/kwin-mcp/$wheel"
+fi
+
+verify_wheel() {
+  if ! printf '%s  %s\n' "$sha256" "$wheel_path" | sha256sum --check --status; then
+    echo 'Missing or invalid bundled KWin MCP wheel.' >&2
+    return 1
+  fi
+}
+
+if [[ $# == 1 && $1 == --verified-wheel ]]; then
+  verify_wheel
+  printf '%s\n' "$wheel_path"
+  exit 0
+elif (( $# )); then
+  echo "Usage: james-os-install-kwin-mcp [--version|--verified-wheel]" >&2
   exit 2
 fi
 if (( EUID == 0 )); then
@@ -27,17 +47,7 @@ state_root="${XDG_STATE_HOME:-$HOME/.local/state}/james-os/kwin-mcp"
 mkdir -p "$state_root"
 exec 9>"$state_root/install.lock"
 flock -n 9 || { echo 'Another KWin MCP installation is running.' >&2; exit 1; }
-# A checkout uses its own wheel; the installed helper uses the image copy.
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-if [[ -d "$script_dir/kwin-mcp" ]]; then
-  wheel_path="$script_dir/kwin-mcp/$wheel"
-else
-  wheel_path="/usr/share/james-os/kwin-mcp/$wheel"
-fi
-if ! printf '%s  %s\n' "$sha256" "$wheel_path" | sha256sum --check --status; then
-  echo 'Missing or invalid bundled KWin MCP wheel; not installing.' >&2
-  exit 1
-fi
+verify_wheel
 
 tool_root=$(uv tool dir)
 python_path=/usr/bin/python3
@@ -49,7 +59,7 @@ if [[ -x "$tool_root/kwin-mcp/bin/python" ]]; then
 fi
 uv tool install --force --python "$python_path" --reinstall-package kwin-mcp "$wheel_path"
 "$tool_root/kwin-mcp/bin/python" -c \
-  'from importlib.metadata import version; import sys; assert version("kwin-mcp") == sys.argv[1]; from kwin_mcp.core import AutomationEngine; assert all(hasattr(AutomationEngine, name) for name in ("mouse_move_relative", "screenshot_window", "window_semantic_action", "window_run_steps"))' \
+  'from importlib.metadata import version; import sys; assert version("kwin-mcp") == sys.argv[1]; from kwin_mcp.core import AutomationEngine; assert all(hasattr(AutomationEngine, name) for name in ("mouse_move_relative", "screenshot_window", "window_semantic_action", "window_run_steps", "semantic_text"))' \
   "$version"
 printf 'Installed KWin MCP %s at %s/kwin-mcp\n' "$version" "$(uv tool dir --bin)"
 printf 'Reconnect your MCP client to load the new tools. No desktop restart or reboot was performed.\n'

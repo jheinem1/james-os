@@ -96,12 +96,12 @@ uv tool environment, and replaces the user-level tool. The image includes the
 wheel, installer, and native build dependencies; it does not enable desktop
 automation or modify anyone's home during image build.
 
-The bundled build includes exact-window screenshots and guarded Qt accessibility
-actions and batches where the required provider is available. It does not enable
-semantic actions for arbitrary GTK or Electron windows. Reconnect the MCP client
-after installing to load the new tools. No reboot
-or desktop restart is needed. The existing `~/.local/bin/kwin-mcp` command remains
-the normal MCP entrypoint (unless you configured a different uv tool bin directory).
+Run `james-os-install-kwin-mcp --version` to inspect the bundled release and source
+commit. The bundled build includes exact-window screenshots and guarded semantic
+actions. Exact Qt actions and text edits require an opted-in private session
+with a registered provider. Reconnect the MCP client after installing. The
+existing `~/.local/bin/kwin-mcp` command remains the normal MCP entrypoint
+(unless you configured a different uv tool bin directory).
 
 To apply this on an older JamesOS image that already has uv and the native
 Python build dependencies, run the same installer from a checkout:

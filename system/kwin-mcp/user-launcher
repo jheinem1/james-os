@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Bridge an existing uv environment to the bundled wheel until the image catches up.
+set -euo pipefail
+
+case ${0##*/} in
+  kwin-mcp) module=kwin_mcp ;;
+  kwin-mcp-cli) module=kwin_mcp.cli ;;
+  *) echo 'Use this launcher as kwin-mcp or kwin-mcp-cli.' >&2; exit 2 ;;
+esac
+
+bridge=$(dirname -- "$(realpath -- "$0")")
+local_installer="$bridge/installer"
+image_installer=/usr/bin/james-os-install-kwin-mcp
+IFS= read -r python < "$bridge/python-path"
+if [[ $python != /* || ! -x $python ]]; then
+  echo 'The recorded KWin MCP Python environment is unavailable.' >&2
+  exit 1
+fi
+
+bundle_identity() {
+  local stamp pattern
+  stamp=$("$1" --version) || return 1
+  pattern='^([0-9]+\.[0-9]+\.[0-9]+\+mcp[0-9]+\.jamesos\.[0-9]+) \(jheinem1/kwin-mcp-mcp2 @ ([0-9a-f]{40})\)$'
+  [[ $stamp =~ $pattern ]] || return 1
+  printf '%s %s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+}
+
+local_identity=$(bundle_identity "$local_installer")
+read -r local_version local_commit <<< "$local_identity"
+selected=$local_installer
+if [[ -x $image_installer ]]; then
+  image_identity=$(bundle_identity "$image_installer")
+  read -r image_version image_commit <<< "$image_identity"
+  if [[ $image_version == "$local_version" ]]; then
+    if [[ $image_commit != "$local_commit" ]]; then
+      echo 'Image and local KWin MCP bundles claim the same version with different source commits.' >&2
+      exit 1
+    fi
+    selected=$image_installer
+  elif [[ $(printf '%s\n' "$local_version" "$image_version" | LC_ALL=C sort -V | tail -n1) == "$image_version" ]]; then
+    selected=$image_installer
+  fi
+fi
+
+verified_wheel=$("$selected" --verified-wheel)
+export PYTHONPATH="$verified_wheel"
+export PYTHONSAFEPATH=1
+exec "$python" -m "$module" "$@"
