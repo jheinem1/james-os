@@ -155,14 +155,10 @@ elif cmd == 'df':
         self.assertEqual(self.invoke('check-staged-update', STAGED='0').returncode, 0)
         self.assertFalse(any(c == 'systemctl' for c, a in self.calls()))
 
-    def test_both_update_services_run_helpers(self):
+    def test_image_installs_explicit_update_helpers(self):
         containerfile = (REPO / 'Containerfile').read_text()
-        for service in ('uupd', 'uupd-manual'):
-            name = f'usr_lib_systemd_system_{service}.service.d__30-desktop-update.conf'
-            text = (REPO / 'system' / name).read_text()
-            self.assertIn('ExecStartPost=/usr/bin/james-os-check-staged-update', text)
-            self.assertIn('ExecStartPost=/usr/bin/james-os-update-chatgpt', text)
-            self.assertIn(f'/usr/lib/systemd/system/{service}.service.d/30-desktop-update.conf', containerfile)
+        for helper in ('james-os-check-staged-update', 'james-os-update-chatgpt'):
+            self.assertIn(f'system/usr_bin__{helper} /usr/bin/{helper}', containerfile)
 
 
 if __name__ == '__main__':

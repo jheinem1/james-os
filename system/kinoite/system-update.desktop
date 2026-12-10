@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=System Update
+Comment=Update JamesOS and Flatpak applications
+Icon=system-software-update
+Categories=Qt;KDE;System;
+Terminal=false
+Exec=/usr/bin/plasma-discover --mode update
+Keywords=update;system;
+Actions=Rollback;
+
+[Desktop Action Rollback]
+Name=Roll Back System
+Icon=edit-undo
+Exec=/usr/libexec/james-os-rollback

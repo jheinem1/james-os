@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Roll Back System
+Comment=Boot the previous JamesOS system image on the next restart
+Icon=edit-undo
+Categories=Qt;KDE;System;
+Terminal=false
+Exec=/usr/libexec/james-os-rollback
