@@ -38,7 +38,7 @@ class DiscordLauncherTests(unittest.TestCase):
                 "    json.dump(args, log)\n"
                 "if args[:1] == ['--no-gui']:\n"
                 "    args = args[1:]\n"
-                "if len(args) != 3 or args[0].startswith('--'):\n"
+                "if len(args) != 2 or args[0].startswith('--'):\n"
                 "    sys.exit(2)\n"
                 "if os.environ.get('CANCEL'):\n"
                 "    sys.exit(1)\n"
@@ -61,7 +61,7 @@ class DiscordLauncherTests(unittest.TestCase):
                        XDG_CONFIG_HOME=directory, XDG_SESSION_TYPE="x11",
                        BOOTSTRAP_LOG=str(bootstrap_log), HOST_LOG=str(host_log))
             command = ["sh", str(wrapper), "discord://example"]
-            defaults = [str(discord_root), "stable", "https://updates.discord.com/"]
+            defaults = [str(discord_root), "stable"]
 
             for terminal, cancel in ((False, False), (True, False), (False, True)):
                 with self.subTest(terminal=terminal, cancel=cancel):

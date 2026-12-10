@@ -116,7 +116,6 @@ if [ "$remaining" -eq 0 ]; then
 fi
 
 CHANNEL=stable
-DOWNLOAD=https://updates.discord.com/
 DIR=discord
 EXE=Discord
 BOOTSTRAP_SUFFIX=discord/updater_bootstrap
@@ -162,9 +161,9 @@ bootstrap_progress=gui
 
 run_bootstrap() {
     if [ "$bootstrap_progress" = terminal ]; then
-        "$bootstrap" --no-gui "$discord_root" "$CHANNEL" "$DOWNLOAD"
+        "$bootstrap" --no-gui "$discord_root" "$CHANNEL"
     else
-        "$bootstrap" "$discord_root" "$CHANNEL" "$DOWNLOAD"
+        "$bootstrap" "$discord_root" "$CHANNEL"
     fi
 }
 
