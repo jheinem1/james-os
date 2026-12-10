@@ -55,7 +55,7 @@ RUN mkdir -p "$GNUPGHOME" /var/lib/alternatives && chmod 700 "$GNUPGHOME" && \
     find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && \
     bootc container lint
 
-ARG JAMES_OS_VERSION=45.20261210.2
+ARG JAMES_OS_VERSION=45.20261210.3
 LABEL containers.bootc="1" \
       org.opencontainers.image.version="${JAMES_OS_VERSION}" \
       org.opencontainers.image.source="https://github.com/jheinem1/james-os"

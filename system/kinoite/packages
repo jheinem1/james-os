@@ -63,6 +63,7 @@ vulkan-loader.i686
 cairo-devel
 cairo-gobject-devel
 cargo
+dbus-daemon
 dbus-devel
 fastfetch
 ffmpeg-free
