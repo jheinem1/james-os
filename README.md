@@ -92,9 +92,11 @@ does not require a display reset, desktop restart, or reboot.
 Run `james-os-install-kwin-mcp` as your desktop user (without sudo) to install
 [the customized KWin MCP server](https://github.com/jheinem1/kwin-mcp-mcp2).
 The installer verifies the SHA-256 of the bundled wheel, backs up any existing
-uv tool environment, and replaces the user-level tool. The image includes the
-wheel, installer, and native build dependencies; it does not enable desktop
-automation or modify anyone's home during image build.
+uv tool environment, and updates the user-level tool. It keeps any newer
+installed release and checks the installed program files when the versions
+match. If installation or startup verification fails, it restores the previous
+environment and entrypoints. The image includes the wheel, installer, and native
+build dependencies.
 
 Run `james-os-install-kwin-mcp --version` to inspect the bundled release and source
 commit. The bundled build includes exact-window screenshots and guarded semantic
@@ -102,6 +104,13 @@ actions. Exact Qt actions and text edits require an opted-in private session
 with a registered provider. Reconnect the MCP client after installing. The
 existing `~/.local/bin/kwin-mcp` command remains the normal MCP entrypoint
 (unless you configured a different uv tool bin directory).
+
+Booting a new image refreshes the bundled wheel. Run
+`james-os-install-kwin-mcp` as your user to update an existing uv installation,
+then reconnect the client. System updates and rollbacks leave that user tool
+environment in place. A temporary launcher that selects a wheel directly from
+the image can use it on the next connection while the uv environment retains
+its installed version.
 
 To apply this on an older JamesOS image that already has uv and the native
 Python build dependencies, run the same installer from a checkout:
@@ -111,6 +120,7 @@ bash system/usr_bin__james-os-install-kwin-mcp
 ```
 
 Backups are stored under `${XDG_STATE_HOME:-~/.local/state}/james-os/kwin-mcp`.
-For rollback, disconnect the MCP client, move the current `kwin-mcp` directory
-out of `uv tool dir`, and extract the chosen backup into that directory. The uv
-entrypoint symlinks continue to point at the restored environment.
+To revert a successful install, disconnect the MCP client, move the current
+`kwin-mcp` directory out of `uv tool dir`, and extract the chosen backup into
+that directory. The uv entrypoint symlinks then point at the restored
+environment.

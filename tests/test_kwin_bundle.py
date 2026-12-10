@@ -1,10 +1,12 @@
 """Check the exact vendored KWin MCP wheel consumed by the installer."""
 import ast
 import hashlib
+import os
 import re
 import subprocess
 import tempfile
 import unittest
+import venv
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -13,6 +15,87 @@ INSTALLER = ROOT / "system" / "usr_bin__james-os-install-kwin-mcp"
 
 
 class KWinBundleTests(unittest.TestCase):
+    def test_installer_compares_versions_and_restores_environment_on_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            tool_root = temp / "tools"
+            tool_env = tool_root / "kwin-mcp"
+            commands = temp / "bin"
+            commands.mkdir()
+            venv.EnvBuilder(with_pip=False).create(tool_env)
+            site = Path(
+                subprocess.check_output(
+                    [tool_env / "bin/python", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                    text=True,
+                ).strip()
+            )
+            metadata = site / "kwin_mcp-0.7.1.dist-info"
+            metadata.mkdir()
+            for name in ("kwin-mcp", "kwin-mcp-cli"):
+                installed = tool_env / "bin" / name
+                installed.write_text("#!/bin/sh\nprintf 'previous launcher\\n'\n")
+                installed.chmod(0o755)
+                (commands / name).symlink_to(installed)
+
+            fake_uv = commands / "uv"
+            fake_uv.write_text(
+                '#!/usr/bin/env bash\n'
+                'case "$*" in\n'
+                '  "tool dir") printf "%s\\n" "$TEST_TOOL_ROOT" ;;\n'
+                '  "tool dir --bin") printf "%s\\n" "$TEST_TOOL_BIN" ;;\n'
+                '  "tool install "*)\n'
+                '    touch "$TEST_TOOL_ROOT/install-ran"\n'
+                '    mkdir "$TEST_TOOL_ROOT/kwin-mcp"\n'
+                '    rm "$TEST_TOOL_BIN/kwin-mcp" "$TEST_TOOL_BIN/kwin-mcp-cli"\n'
+                '    ln -s "$TEST_TOOL_ROOT/kwin-mcp/partial" "$TEST_TOOL_BIN/kwin-mcp"\n'
+                '    exit "${TEST_UV_STATUS:-0}" ;;\n'
+                '  *) exit 99 ;;\n'
+                'esac\n'
+            )
+            fake_uv.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{commands}:{os.environ['PATH']}",
+                "TEST_TOOL_ROOT": str(tool_root),
+                "TEST_TOOL_BIN": str(commands),
+                "XDG_STATE_HOME": str(temp / "state"),
+            }
+
+            def install(version, uv_status=0):
+                (metadata / "METADATA").write_text(f"Name: kwin-mcp\nVersion: {version}\n")
+                return subprocess.run(
+                    ["bash", INSTALLER],
+                    env={**env, "TEST_UV_STATUS": str(uv_status)},
+                    capture_output=True,
+                    text=True,
+                )
+
+            for version, accepted, expected in (
+                ("0.7.1+mcp2.jamesos.10", True, "Keeping the newer"),
+                ("0.7.1+mcp2.jamesos.2", False, "differs from the verified wheel"),
+                ("0.7.1.dev1", False, "Cannot safely order"),
+            ):
+                with self.subTest(version=version):
+                    result = install(version)
+                    self.assertEqual(result.returncode == 0, accepted)
+                    self.assertIn(expected, result.stdout + result.stderr)
+                    self.assertFalse((tool_root / "install-ran").exists())
+
+            for uv_status in (0, 29):
+                with self.subTest(uv_status=uv_status):
+                    result = install("0.7.1+mcp2.jamesos.1", uv_status)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("Restored the previous tool state", result.stderr)
+                    self.assertTrue((tool_root / "install-ran").exists())
+                    self.assertIn("jamesos.1", (metadata / "METADATA").read_text())
+                    for name in ("kwin-mcp", "kwin-mcp-cli"):
+                        self.assertEqual((commands / name).resolve(), tool_env / "bin" / name)
+                        self.assertEqual(
+                            subprocess.check_output([commands / name], text=True).strip(),
+                            "previous launcher",
+                        )
+                    self.assertEqual(list(tool_root.glob(".kwin-mcp-install.*")), [])
+
     def test_temporary_launcher_handoff_and_rollback(self):
         source = INSTALLER.read_text()
         pins = dict(re.findall(r"^(version|source_commit|wheel|sha256)=([^\n]+)$", source, re.M))

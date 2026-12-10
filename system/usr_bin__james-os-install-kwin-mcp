@@ -40,7 +40,7 @@ if (( EUID == 0 )); then
   echo 'Run as your desktop user, without sudo.' >&2
   exit 1
 fi
-for command_name in uv sha256sum tar flock; do
+for command_name in uv sha256sum tar flock timeout; do
   command -v "$command_name" >/dev/null || { echo "Missing dependency: $command_name" >&2; exit 1; }
 done
 state_root="${XDG_STATE_HOME:-$HOME/.local/state}/james-os/kwin-mcp"
@@ -50,16 +50,144 @@ flock -n 9 || { echo 'Another KWin MCP installation is running.' >&2; exit 1; }
 verify_wheel
 
 tool_root=$(uv tool dir)
+tool_bin=$(uv tool dir --bin)
+tool_env="$tool_root/kwin-mcp"
+launchers=(kwin-mcp kwin-mcp-cli)
 python_path=/usr/bin/python3
-if [[ -x "$tool_root/kwin-mcp/bin/python" ]]; then
-  python_path=$("$tool_root/kwin-mcp/bin/python" -c 'import sys; print(sys._base_executable)')
+
+inspect_tool() {
+  "$tool_env/bin/python" -I - "$1" "$version" "$wheel_path" <<'PY'
+from importlib.metadata import distribution
+from pathlib import Path
+import re
+import sys
+from zipfile import ZipFile
+
+
+def release_key(version):
+    match = re.fullmatch(
+        r"([0-9]+)\.([0-9]+)\.([0-9]+)(?:\+mcp([0-9]+)(?:\.jamesos\.([0-9]+))?)?",
+        version,
+    )
+    if not match:
+        raise SystemExit(f"Cannot safely order KWin MCP version {version!r}.")
+    return tuple(int(part or 0) for part in match.groups())
+
+
+phase, expected, wheel = sys.argv[1:]
+installed = distribution("kwin-mcp")
+if phase == "plan" and release_key(installed.version) > release_key(expected):
+    print("newer")
+elif phase == "plan" and release_key(installed.version) < release_key(expected):
+    print("upgrade")
+else:
+    if installed.version != expected:
+        raise SystemExit(f"Expected KWin MCP {expected}, found {installed.version}.")
+    with ZipFile(wheel) as archive:
+        for name in archive.namelist():
+            if name.endswith("/"):
+                continue
+            if name.startswith("kwin_mcp/"):
+                installed_file = Path(installed.locate_file(name))
+                installed_bytes = installed_file.read_bytes() if installed_file.is_file() else None
+            elif name.endswith((".dist-info/METADATA", ".dist-info/entry_points.txt")):
+                installed_bytes = (installed.read_text(name.rsplit("/", 1)[1]) or "").encode()
+            else:
+                continue
+            if installed_bytes != archive.read(name):
+                raise SystemExit(f"Installed KWin MCP {expected} differs from the verified wheel: {name}")
+    if phase == "verify":
+        from kwin_mcp.core import AutomationEngine
+
+        for operation in (
+            "mouse_move_relative", "screenshot_window", "semantic_text",
+            "window_semantic_action", "window_run_steps",
+        ):
+            if not hasattr(AutomationEngine, operation):
+                raise SystemExit(f"KWin MCP startup check is missing {operation}.")
+    print("current")
+PY
+}
+
+plan=install
+if [[ -e "$tool_env" || -L "$tool_env" ]]; then
+  if [[ -L "$tool_env" || ! -x "$tool_env/bin/python" ]]; then
+    echo 'Cannot verify the existing KWin MCP tool environment.' >&2
+    exit 1
+  fi
+  plan=$(inspect_tool plan)
+  if [[ $plan == newer ]]; then
+    printf 'Keeping the newer installed KWin MCP. The bundle offers %s.\n' "$version"
+    exit 0
+  fi
+  python_path=$("$tool_env/bin/python" -I -c 'import sys; print(sys._base_executable)')
+fi
+
+missing_launcher=false
+for launcher in "${launchers[@]}"; do
+  path="$tool_bin/$launcher"
+  if [[ -L "$path" && $(realpath -m -- "$path") == "$(realpath -m -- "$tool_env/bin/$launcher")" ]]; then
+    continue
+  elif [[ -e "$path" || -L "$path" ]]; then
+    printf 'Cannot replace a launcher outside this uv tool environment: %s\n' "$path" >&2
+    exit 1
+  fi
+  missing_launcher=true
+done
+if [[ $plan == current && $missing_launcher == false ]]; then
+  printf 'KWin MCP %s already matches the verified bundle.\n' "$version"
+  exit 0
+fi
+
+if [[ $plan != install ]]; then
   backup="$state_root/before-$version-$(date -u +%Y%m%dT%H%M%SZ)-$$.tar.gz"
   tar -czf "$backup" -C "$tool_root" kwin-mcp
   printf 'Saved previous tool environment: %s\n' "$backup"
 fi
+
+mkdir -p -- "$tool_root"
+transaction=$(mktemp -d -- "$tool_root/.kwin-mcp-install.XXXXXXXX")
+for launcher in "${launchers[@]}"; do
+  if [[ -L "$tool_bin/$launcher" ]]; then
+    cp -P -- "$tool_bin/$launcher" "$transaction/$launcher"
+  fi
+done
+
+finish_install() {
+  local status=$? launcher
+  trap - EXIT
+  if (( status )); then
+    trap 'printf "KWin MCP rollback was interrupted. Inspect %s for recovery.\n" "$transaction" >&2' ERR
+    if [[ -d "$transaction/previous" || $plan == install ]]; then
+      if [[ -e "$tool_env" || -L "$tool_env" ]]; then
+        mv -T -- "$tool_env" "$transaction/rejected"
+      fi
+      if [[ -d "$transaction/previous" ]]; then
+        mv -T -- "$transaction/previous" "$tool_env"
+      fi
+      for launcher in "${launchers[@]}"; do
+        if [[ -L "$transaction/$launcher" ]]; then
+          cp -PT --remove-destination -- "$transaction/$launcher" "$tool_bin/$launcher"
+        else
+          rm -f -- "$tool_bin/$launcher"
+        fi
+      done
+      echo 'KWin MCP installation failed. Restored the previous tool state.' >&2
+    fi
+  fi
+  rm -rf -- "$transaction"
+  exit "$status"
+}
+
+trap finish_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if [[ $plan != install ]]; then
+  mv -T -- "$tool_env" "$transaction/previous"
+fi
 uv tool install --force --python "$python_path" --reinstall-package kwin-mcp "$wheel_path"
-"$tool_root/kwin-mcp/bin/python" -c \
-  'from importlib.metadata import version; import sys; assert version("kwin-mcp") == sys.argv[1]; from kwin_mcp.core import AutomationEngine; assert all(hasattr(AutomationEngine, name) for name in ("mouse_move_relative", "screenshot_window", "window_semantic_action", "window_run_steps", "semantic_text"))' \
-  "$version"
-printf 'Installed KWin MCP %s at %s/kwin-mcp\n' "$version" "$(uv tool dir --bin)"
+inspect_tool verify >/dev/null
+timeout 15 "$tool_bin/kwin-mcp" </dev/null >/dev/null
+timeout 15 "$tool_bin/kwin-mcp-cli" --help >/dev/null
+printf 'Installed KWin MCP %s at %s/kwin-mcp\n' "$version" "$tool_bin"
 printf 'Reconnect your MCP client to load the new tools. No desktop restart or reboot was performed.\n'
