@@ -64,7 +64,9 @@ cairo-devel
 cairo-gobject-devel
 cargo
 dbus-devel
+fastfetch
 ffmpeg-free
+fish
 fprintd-pam
 gcc
 git-core
