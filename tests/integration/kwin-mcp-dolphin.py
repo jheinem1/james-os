@@ -126,7 +126,7 @@ def contains_center(area, row):
     )
 
 
-def run_dolphin(client, desktop, socket_dir, recovery=None, start_stock_registry=False):
+def run_dolphin(client, desktop, socket_dir, recovery=None):
     target = desktop / NAME
     if recovery is None:
         if os.path.lexists(target):
@@ -139,7 +139,7 @@ def run_dolphin(client, desktop, socket_dir, recovery=None, start_stock_registry
     dolphin = shlex.join(("/usr/bin/dolphin", "--new-window", str(desktop)))
     started = client.call(
         "session_start",
-        app_command="" if start_stock_registry else dolphin,
+        app_command=dolphin,
         isolate_home=True,
         screen_width=1000,
         screen_height=760,
@@ -153,23 +153,17 @@ def run_dolphin(client, desktop, socket_dir, recovery=None, start_stock_registry
         if not socket_path.is_socket():
             raise RuntimeError("The new Wayland socket is absent from the private runtime directory")
         home = Path(home[1])
-        if start_stock_registry:
-            reply = client.call(
-                "dbus_call",
-                service="org.a11y.Bus",
-                path="/org/a11y/bus",
-                interface="org.a11y.Bus",
-                method="GetAddress",
-            )
-            address = re.search(r'string "(unix:path=[^",]+,guid=[0-9a-f]{32})"', reply)
-            expected_path = socket_dir / "at-spi/bus"
-            if not address or not address[1].startswith(f"unix:path={expected_path},"):
-                raise RuntimeError("The accessibility bus is outside the private runtime directory")
-            accessibility_env = {"AT_SPI_BUS_ADDRESS": address[1]}
-            client.call(
-                "launch_app", command="/usr/libexec/at-spi2-registryd", env=accessibility_env
-            )
-            client.call("launch_app", command=dolphin, env=accessibility_env)
+        reply = client.call(
+            "dbus_call",
+            service="org.a11y.Bus",
+            path="/org/a11y/bus",
+            interface="org.a11y.Bus",
+            method="GetAddress",
+        )
+        address = re.search(r'string "unix:path=(/tmp/kwin-mcp-a11y\.[A-Za-z0-9]+/at-spi/bus)(?:,guid=[0-9a-f]+)?"', reply)
+        if not address or not Path(address[1]).is_socket():
+            raise RuntimeError("The server did not start a dedicated accessibility socket")
+        a11y_runtime = Path(address[1]).parents[1]
         time.sleep(1)
         client.key("ctrl+m")
         windows = json.loads(client.call("kwin_windows").split("\n", 1)[1])
@@ -267,7 +261,7 @@ def run_dolphin(client, desktop, socket_dir, recovery=None, start_stock_registry
         )
     finally:
         client.call("session_stop")
-    if socket_path.exists() or home.exists():
+    if socket_path.exists() or home.exists() or a11y_runtime.exists():
         raise RuntimeError("The private session did not clean up its socket and home")
 
 
@@ -276,11 +270,6 @@ def main():
     parser.add_argument("--desktop", type=Path, required=True)
     parser.add_argument("--socket-dir", type=Path, required=True)
     parser.add_argument("--trash-owned", nargs=2, type=int, metavar=("DEV", "INODE"))
-    parser.add_argument(
-        "--start-stock-registry",
-        action="store_true",
-        help="Start the packaged AT-SPI registry explicitly on the verified private bus",
-    )
     parser.add_argument("launcher", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     launcher = args.launcher[1:] if args.launcher[:1] == ["--"] else args.launcher
@@ -305,7 +294,6 @@ def main():
                 args.desktop.resolve(strict=True),
                 args.socket_dir,
                 tuple(args.trash_owned) if args.trash_owned else None,
-                args.start_stock_registry,
             )
         finally:
             process.stdin.close()

@@ -70,9 +70,10 @@ class KWinBundleTests(unittest.TestCase):
                     text=True,
                 )
 
+            bundled_version = re.search(r"^version=(.+)$", INSTALLER.read_text(), re.M)[1]
             for version, accepted, expected in (
                 ("0.7.1+mcp2.jamesos.10", True, "Keeping the newer"),
-                ("0.7.1+mcp2.jamesos.2", False, "differs from the verified wheel"),
+                (bundled_version, False, "differs from the verified wheel"),
                 ("0.7.1.dev1", False, "Cannot safely order"),
             ):
                 with self.subTest(version=version):

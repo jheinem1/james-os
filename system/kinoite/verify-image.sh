@@ -33,6 +33,8 @@ test -x /usr/bin/james-os-install-kwin-mcp
 # KWin MCP uses a separate AT-SPI bus in its virtual sessions.
 rpm -q dbus-daemon
 test -x /usr/bin/dbus-daemon
+test -x /usr/bin/dbus-run-session
+test -x /usr/libexec/at-spi2-registryd
 test -f /usr/include/cairo/cairo-gobject.h
 test -x /usr/bin/scb
 command -v tailscaled

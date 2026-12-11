@@ -58,6 +58,7 @@ vulkan-loader.x86_64
 vulkan-loader.i686
 
 # JamesOS integration dependencies
+at-spi2-core
 1password
 1password-cli
 cairo-devel
