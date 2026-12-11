@@ -4,9 +4,9 @@ set -euo pipefail
 
 repository=jheinem1/kwin-mcp-mcp2
 version=0.7.1+mcp2.jamesos.3
-source_commit=c856db1c65828aacc8afadc91377da164c09608d
+source_commit=c920abe031db18fb4c03a472143a4ad3ad8748d0
 wheel=kwin_mcp-0.7.1+mcp2.jamesos.3-py3-none-any.whl
-sha256=1da23642565e07a88cfd9877c5e972297ada724d488db6d687469b696aa97a92
+sha256=2d9ae54c1532b28e880bce3784cea833fe24c06e711c71779b65cad07d48639b
 
 if [[ $# == 1 && $1 == --version ]]; then
   printf '%s (%s @ %s)\n' "$version" "$repository" "$source_commit"
