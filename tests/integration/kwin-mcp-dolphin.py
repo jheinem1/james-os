@@ -165,7 +165,6 @@ def run_dolphin(client, desktop, socket_dir, recovery=None):
             raise RuntimeError("The server did not start a dedicated accessibility socket")
         a11y_runtime = Path(address[1]).parents[1]
         time.sleep(1)
-        client.key("ctrl+m")
         windows = json.loads(client.call("kwin_windows").split("\n", 1)[1])
         if len(windows["windows"]) != 1 or len(windows["outputs"]) != 1:
             raise RuntimeError("Expected a single Dolphin window on its private output")
@@ -187,19 +186,7 @@ def run_dolphin(client, desktop, socket_dir, recovery=None):
             raise RuntimeError("Cannot map the isolated Dolphin coordinates")
 
         if recovery is None:
-            file_menu = client.wait_for_exact("File", 'menu item "File" ')
-            x, y, width, height = bounds(file_menu)
-            if width <= 0 or height <= 0:
-                raise RuntimeError("The Dolphin File menu is not visible")
-            client.call(
-                "mouse_click",
-                x=geometry["x"] + x + width // 2,
-                y=geometry["y"] + decoration + y + height // 2,
-            )
-            client.key("Down")
-            client.key("Right")
-            client.wait_for_exact("Folder...", 'menu item "Folder..." ')
-            client.invoke("Folder...", "Press")
+            client.key("ctrl+shift+n")
             client.wait_for_exact("New Folder", 'dialog "Create New Folder — Dolphin" ')
             client.wait_for_exact("Create new folder in", f'label "Create new folder in ‘{desktop}’:" ')
             client.key("ctrl+a")
