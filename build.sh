@@ -4,7 +4,10 @@ set -euo pipefail
 VENCORD_REF="795ed0ff5b7e6b8db7488d0fcc95512a58edc919"
 VENCORD_TAG="v1.15.17"
 DISCORD_RPM_URL="https://stable.dl2.discordapp.net/distro/app/stable/linux/x64/1.0.174/Discord.rpm"
-CHATGPT_RPM_URL="https://persistent.oaistatic.com/codex-app-prod/linux/rpm/latest/chatgpt.x86_64.rpm"
+# Retain the desktop package in the previous signed stable image for this
+# KWin MCP rollout. The installed ChatGPT updater still follows upstream.
+CHATGPT_RPM_URL="https://persistent.oaistatic.com/codex-app-prod/linux/rpm/x86_64/chatgpt-26.1204.51411-1.x86_64.rpm"
+CHATGPT_RPM_SHA256="120c23c40d91fcd9364c6af3f04d8693c1cf63077ebddc7f22e402919335994f"
 # 26.908.31748 can fail to load AppRoutes with "n is not a function", even
 # with a clean profile. Keep daily upstream updates, but reject older payloads.
 CHATGPT_MIN_VERSION="26.908.40834"
@@ -40,6 +43,7 @@ bash /tmp/kinoite/install-packages.sh
 # Install OpenAI's official ChatGPT desktop app (including Work and Codex)
 ###############################################################################
 curl -fL "${CHATGPT_RPM_URL}" -o /tmp/chatgpt.rpm
+printf '%s  /tmp/chatgpt.rpm\n' "$CHATGPT_RPM_SHA256" | sha256sum -c
 CHATGPT_VERSION=$(rpm -qp --queryformat '%{VERSION}' /tmp/chatgpt.rpm)
 if ! printf '%s\n' "${CHATGPT_MIN_VERSION}" "${CHATGPT_VERSION}" | sort -V -C; then
   echo "ChatGPT ${CHATGPT_VERSION} is below the startup-fix minimum ${CHATGPT_MIN_VERSION}" >&2
