@@ -1,9 +1,9 @@
 # KWin MCP wheel for JamesOS
 
-Source: [jheinem1/kwin-mcp-mcp2 at c920abe](https://github.com/jheinem1/kwin-mcp-mcp2/tree/c920abe031db18fb4c03a472143a4ad3ad8748d0).
+Source: [jheinem1/kwin-mcp-mcp2 at 970122c](https://github.com/jheinem1/kwin-mcp-mcp2/tree/970122c1f7eba6ba258ae1a47efa4bfdeaaf2588).
 The only source-tree change for this build is the local distribution version in
-`pyproject.toml` from `0.7.1+mcp2` to `0.7.1+mcp2.jamesos.3`. The bundled wheel
-was built in Boat with `SOURCE_DATE_EPOCH=1796948766 uv build --wheel --force-pep517`.
+`pyproject.toml` from `0.7.1+mcp2` to `0.7.1+mcp2.jamesos.4`. The bundled wheel
+was built in Boat with `SOURCE_DATE_EPOCH=1796951508 uv build --wheel --force-pep517`.
 Its SHA-256 is pinned in the installer, and its MIT license ships alongside it.
 
 The [Linux qualification](https://github.com/jheinem1/kwin-mcp-mcp2/blob/9e4c3d25d1c693aaac5295fb258135c9aea3cdf6/docs/MACOS_COMPUTER_USE_PARITY.md)
