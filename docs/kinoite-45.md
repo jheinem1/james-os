@@ -61,7 +61,14 @@ manual promotion and explicit migration. The Bazzite workflow remains separate.
 - Tailscale comes from the signed vendor repo and retains the opt-in service
   behavior. The Dolphin Discord encoder requires CPU x264 and AAC, so the
   Fedora FFmpeg CLI gets the RPM Fusion codec complement and its dependencies.
-  Fedora Mesa VA-API and the rest of its multimedia stack stay in place.
+  For Steam Recording thumbnails, add RPM Fusion Free's signed
+  `mesa-va-drivers-freeworld` alongside Fedora Mesa for both architectures.
+  The VA modules must match Fedora's Mesa version. RPM releases can differ
+  between projects. If the repositories drift apart, fail the build until a
+  signed match is available. The temporary 26.2.8 pair is also SHA-256 pinned.
+  Steam's pressure-vessel imports the stock driver by default, so the Steam
+  launcher supplies the Fedora libva search order on both architectures
+  unless the user already set `LIBVA_DRIVERS_PATH`. GL and Vulkan stay on Fedora.
 - The existing ChatGPT/Codex launcher, Discord/Vencord and KDE idle handling,
   linked 1Password desktop and CLI, KWin MCP installer, signed Piper Kirigami
   installer with GTK rollback, fingerprint PAM change and pinned VeriMark
@@ -110,6 +117,23 @@ multilib versions, Steam rule ownership, Discover backend discovery, a CPU
 H.264/AAC encode, Piper integration, VeriMark library compatibility, and
 `bootc container lint`. Run the repository's helper suites in the Fedora candidate as well.
 See the [Boat test record](kinoite-45-qualification.md).
+
+On a booted AMD desktop, check the intended render node with
+`vainfo --display drm --device /dev/dri/renderD128`. Look for
+`VAProfileH264High` with `VAEntrypointVLD`. Confirm hardware frames on a
+short sample, substituting the correct render node as needed.
+
+```sh
+ffmpeg -v error -f lavfi -i testsrc2=size=128x128:rate=3 -frames:v 3 \
+  -c:v libx264 -profile:v high -pix_fmt yuv420p -f h264 - |
+  ffmpeg -v error -hwaccel vaapi -hwaccel_device /dev/dri/renderD128 \
+    -hwaccel_output_format vaapi -f h264 -i - \
+    -vf hwdownload,format=nv12 -f framemd5 -
+```
+
+Expect three frame hashes. Then launch Steam fresh through `/usr/bin/steam`,
+save a short recording and check its thumbnail and playback. A host decode
+alone cannot verify the client's container or the Save Clip workflow.
 
 Boot a disposable Fedora 45 guest with the candidate as an rpm-ostree OCI
 deployment. Verify Plasma Login Manager and a Wayland desktop session, both
