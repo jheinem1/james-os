@@ -105,6 +105,12 @@ with a registered provider. Reconnect the MCP client after installing. The
 existing `~/.local/bin/kwin-mcp` command remains the normal MCP entrypoint
 (unless you configured a different uv tool bin directory).
 
+For a separate four-tool stdio connection, use `kwin-mcp --agent`. The
+profile exposes `desktop`, `windows`, `inspect_window` and `act`. It starts
+disconnected. Foreground gestures require explicit permission and a
+private virtual session. Running `kwin-mcp` without arguments keeps the
+existing tool set. See the [bundle and source pin](system/kwin-mcp/README.md).
+
 Booting a new image refreshes the bundled wheel. Run
 `james-os-install-kwin-mcp` as your user to update an existing uv installation,
 then reconnect the client. System updates and rollbacks leave that user tool
