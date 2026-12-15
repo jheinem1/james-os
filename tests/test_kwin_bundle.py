@@ -126,23 +126,18 @@ class KWinBundleTests(unittest.TestCase):
             command = root / "kwin-mcp"
             command.symlink_to(launcher)
 
-            def select_bundle():
-                return subprocess.run(
-                    [command, "--default-live-session"], capture_output=True, text=True
-                )
+            def select_bundle(*args):
+                return subprocess.run([command, *args], capture_output=True, text=True)
 
             def expect_bundle(directory):
-                result = select_bundle()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(
-                    result.stdout.splitlines(),
-                    [
-                        str(directory / "kwin-mcp" / pins["wheel"]),
-                        "-m",
-                        "kwin_mcp",
-                        "--default-live-session",
-                    ],
-                )
+                for args in ([], ["--default-live-session"], ["--agent"]):
+                    with self.subTest(args=args, bundle=directory.name):
+                        result = select_bundle(*args)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(
+                            result.stdout.splitlines(),
+                            [str(directory / "kwin-mcp" / pins["wheel"]), "-m", "kwin_mcp", *args],
+                        )
 
             installed = image / "installer"
             old = pins["version"].rsplit(".", 1)[0] + ".1"
@@ -169,6 +164,11 @@ class KWinBundleTests(unittest.TestCase):
         pins = dict(re.findall(r"^(version|source_commit|wheel|sha256)=([^\n]+)$", src, re.M))
         bundle = ROOT / "system" / "kwin-mcp"
         wheel = bundle / pins["wheel"]
+        self.assertEqual(list(bundle.glob("*.whl")), [wheel])
+        self.assertRegex(pins["source_commit"], r"^[0-9a-f]{40}$")
+        notes = (bundle / "README.md").read_text()
+        for pin in ("version", "source_commit", "sha256"):
+            self.assertIn(pins[pin], notes)
         self.assertEqual(hashlib.sha256(wheel.read_bytes()).hexdigest(), pins["sha256"])
         self.assertTrue((bundle / "LICENSE").is_file())
         self.assertIn(
@@ -183,6 +183,13 @@ class KWinBundleTests(unittest.TestCase):
             self.assertIsNone(archive.testzip())
             metadata = next(p for p in archive.namelist() if p.endswith(".dist-info/METADATA"))
             self.assertIn(f'Version: {pins["version"]}\n', archive.read(metadata).decode())
+            agent = ast.parse(archive.read("kwin_mcp/agent_server.py"))
+            tools = {
+                node.name for node in agent.body if isinstance(node, ast.FunctionDef)
+                and any(isinstance(d, ast.Call) and isinstance(d.func, ast.Attribute)
+                        and d.func.attr == "tool" for d in node.decorator_list)
+            }
+            self.assertEqual(tools, {"desktop", "windows", "inspect_window", "act"})
             server = ast.parse(archive.read("kwin_mcp/server.py"))
             functions = {n.name for n in server.body if isinstance(n, ast.FunctionDef)}
             self.assertTrue(

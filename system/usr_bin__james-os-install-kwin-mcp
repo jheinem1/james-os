@@ -3,10 +3,10 @@
 set -euo pipefail
 
 repository=jheinem1/kwin-mcp-mcp2
-version=0.7.1+mcp2.jamesos.4
-source_commit=970122c1f7eba6ba258ae1a47efa4bfdeaaf2588
-wheel=kwin_mcp-0.7.1+mcp2.jamesos.4-py3-none-any.whl
-sha256=c775b7ae1ae8c150841dc8443d637cdbe6baaeb1018c74c2340ca8446255e850
+version=0.7.1+mcp2.jamesos.5
+source_commit=b1d26d3002ca7d3e4c473aeb71f5d160c1881d7d
+wheel=kwin_mcp-0.7.1+mcp2.jamesos.5-py3-none-any.whl
+sha256=edd973fbace836edda7e0939d3e26f0a47b69f18020bc5e3dabefe6b154b48c2
 
 if [[ $# == 1 && $1 == --version ]]; then
   printf '%s (%s @ %s)\n' "$version" "$repository" "$source_commit"
@@ -188,6 +188,7 @@ fi
 uv tool install --force --python "$python_path" --reinstall-package kwin-mcp "$wheel_path"
 inspect_tool verify >/dev/null
 timeout 15 "$tool_bin/kwin-mcp" </dev/null >/dev/null
+timeout 15 "$tool_bin/kwin-mcp" --agent </dev/null >/dev/null
 timeout 15 "$tool_bin/kwin-mcp-cli" --help >/dev/null
 printf 'Installed KWin MCP %s at %s/kwin-mcp\n' "$version" "$tool_bin"
 printf 'Reconnect your MCP client to load the new tools. No desktop restart or reboot was performed.\n'

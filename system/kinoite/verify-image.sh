@@ -30,6 +30,7 @@ test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4
 test -x /usr/lib/1Password/1Password-BrowserSupport
 test -x /usr/bin/op
 test -x /usr/bin/james-os-install-kwin-mcp
+/usr/bin/james-os-install-kwin-mcp --verified-wheel >/dev/null
 # KWin MCP uses a separate AT-SPI bus in its virtual sessions.
 rpm -q dbus-daemon
 test -x /usr/bin/dbus-daemon
