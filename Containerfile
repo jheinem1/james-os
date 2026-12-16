@@ -22,6 +22,7 @@ COPY --chmod=0755 system/usr_bin__james-os-update-chatgpt /usr/bin/james-os-upda
 COPY --chmod=0755 system/usr_bin__james-os-check-staged-update /usr/bin/james-os-check-staged-update
 COPY --chmod=0755 system/usr_bin__james-os-install-kwin-mcp /usr/bin/james-os-install-kwin-mcp
 COPY system/kwin-mcp /usr/share/james-os/kwin-mcp
+COPY --chmod=0644 system/usr_share_applications__io.github.jheinem1.KWinMCP.desktop /usr/share/applications/io.github.jheinem1.KWinMCP.desktop
 COPY --chmod=0755 system/usr_bin__james-os-install-piper /usr/bin/james-os-install-piper
 COPY --chmod=0755 system/usr_bin__james-os-install-piper-gtk /usr/bin/james-os-install-piper-gtk
 COPY system/piper-g600 /usr/share/james-os/piper-g600
@@ -55,7 +56,7 @@ RUN mkdir -p "$GNUPGHOME" /var/lib/alternatives && chmod 700 "$GNUPGHOME" && \
     find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && \
     bootc container lint
 
-ARG JAMES_OS_VERSION=45.20261215.1
+ARG JAMES_OS_VERSION=45.20261216.1
 LABEL containers.bootc="1" \
       org.opencontainers.image.version="${JAMES_OS_VERSION}" \
       org.opencontainers.image.source="https://github.com/jheinem1/james-os"

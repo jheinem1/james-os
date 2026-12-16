@@ -107,9 +107,15 @@ existing `~/.local/bin/kwin-mcp` command remains the normal MCP entrypoint
 
 For a separate four-tool stdio connection, use `kwin-mcp --agent`. The
 profile exposes `desktop`, `windows`, `inspect_window` and `act`. It starts
-disconnected. Foreground gestures require explicit permission and a
-private virtual session. Running `kwin-mcp` without arguments keeps the
-existing tool set. See the [bundle and source pin](system/kwin-mcp/README.md).
+disconnected. Running `kwin-mcp` without arguments keeps the existing tool set.
+
+Prefer a private virtual session. Attaching to a live session starts read-only.
+For an explicitly requested foreground task, the user can grant **KWin MCP**
+temporary keyboard and pointer access in KDE's Remote Desktop prompt. This
+controls the seat and can move the pointer. The agent checks the active window
+UUID, a fresh image and explicit permission for each action. A change of focus
+or a locked session invalidates access. The grant lasts at most two minutes.
+See the [bundle and agent guide](system/kwin-mcp/README.md).
 
 Booting a new image refreshes the bundled wheel. Run
 `james-os-install-kwin-mcp` as your user to update an existing uv installation,

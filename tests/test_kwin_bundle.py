@@ -159,6 +159,27 @@ class KWinBundleTests(unittest.TestCase):
             installed.write_text(source.replace(f'version={pins["version"]}', f"version={old}"))
             expect_bundle(local)
 
+    def test_portal_identity_matches_wheel_without_permission_keys(self):
+        name = "io.github.jheinem1.KWinMCP.desktop"
+        source = f"system/usr_share_applications__{name}"
+        entry = (ROOT / source).read_bytes()
+        (wheel,) = (ROOT / "system/kwin-mcp").glob("*.whl")
+        with ZipFile(wheel) as archive:
+            self.assertEqual(entry, archive.read(f"kwin_mcp/{name}"))
+        self.assertIn(
+            f"COPY --chmod=0644 {source} /usr/share/applications/{name}",
+            (ROOT / "Containerfile").read_text().splitlines(),
+        )
+        lines = entry.decode().splitlines()
+        self.assertEqual(lines[0], "[Desktop Entry]")
+        self.assertCountEqual(
+            [line.partition("=")[0] for line in lines[1:]],
+            ["Type", "Name", "Comment", "Icon", "Exec", "NoDisplay", "Terminal"],
+        )
+        for field in ("Type=Application", "Name=KWin MCP", "NoDisplay=true", "Terminal=false",
+                      "Exec=/usr/bin/env kwin-mcp --agent"):
+            self.assertIn(field, lines)
+
     def test_pinned_wheel_and_tools(self):
         src = INSTALLER.read_text()
         pins = dict(re.findall(r"^(version|source_commit|wheel|sha256)=([^\n]+)$", src, re.M))
