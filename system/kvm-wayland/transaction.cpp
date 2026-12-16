@@ -30,6 +30,11 @@ void require(bool condition, const char *reason)
     }
 }
 
+class ApplyRejected : public std::runtime_error {
+public:
+    ApplyRejected() : std::runtime_error("KWin did not acknowledge the mode change: explicitly rejected") {}
+};
+
 QByteArray readFile(const QString &path)
 {
     QFile file(path);
@@ -277,6 +282,8 @@ public:
             topologyChanged = true;
         } else if (name == "applied") {
             acknowledged = true;
+        } else if (name == "failed") {
+            rejected = true;
         }
     }
 
@@ -365,7 +372,15 @@ public:
         kde_output_configuration_v2_mode(config, output->proxy, mode);
         kde_output_configuration_v2_apply(config);
         sync();
-        require(acknowledged, "KWin did not acknowledge the mode change");
+        if (rejected && !acknowledged) {
+            // Only reissue a retry for a definite rejection whose readback
+            // still matches the same devices, modes, settings and power.
+            sync();
+            require(!topologyChanged && guard() == std::tuple(output, source, mode),
+                    "output state changed after KWin rejected the mode change");
+            throw ApplyRejected();
+        }
+        require(acknowledged && !rejected, "KWin did not acknowledge the mode change");
         sync();
         const auto readback = pair(ids, connectors);
         require(!topologyChanged && readback.right == output && drmOutputs() == connectors,
@@ -401,6 +416,7 @@ private:
     std::vector<std::unique_ptr<Power>> power;
     bool topologyChanged = false;
     bool acknowledged = false;
+    bool rejected = false;
 };
 }
 
@@ -436,6 +452,9 @@ int main(int argc, char **argv)
             fputs(QJsonDocument(pair.snapshots).toJson(QJsonDocument::Compact).constData(), stdout);
         }
         return 0;
+    } catch (const ApplyRejected &error) {
+        fprintf(stderr, "%s\n", error.what());
+        return 4;
     } catch (const std::exception &error) {
         fprintf(stderr, "%s\n", error.what());
         return dispatched ? 3 : 2;

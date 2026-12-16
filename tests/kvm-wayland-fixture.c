@@ -123,9 +123,16 @@ static void announce_device(struct wl_resource *registry, struct device *device,
 
     const int rates[] = {160000, 59997, 120000, 60000};
     struct wl_resource *current = NULL;
-    const int selected = screen->index ? right_rate() : 160000;
+    const bool temporary_modes = screen->index && scenario("120-without-160");
+    const int selected = temporary_modes ? 120000 : (screen->index ? right_rate() : 160000);
+    if (temporary_modes) {
+        event("sample-without-160", screen->name, selected);
+    }
     for (int index = 0; index < 4; ++index) {
         const int slot = reverse ? 3 - index : index;
+        if (temporary_modes && rates[slot] == 160000) {
+            continue;
+        }
         struct mode *mode = &device->modes[slot];
         mode->rate = rates[slot];
         mode->resource = wl_resource_create(client, &kde_output_device_mode_v2_interface, version, 0);
@@ -222,7 +229,6 @@ static void set_mode(struct wl_client *client, struct wl_resource *config,
 
 static void apply_config(struct wl_client *client, struct wl_resource *resource)
 {
-    (void)client;
     const struct transaction *change = wl_resource_get_user_data(resource);
     if (!change->mode || change->invalid) {
         kde_output_configuration_v2_send_failed(resource);
@@ -236,7 +242,17 @@ static void apply_config(struct wl_client *client, struct wl_resource *resource)
     kde_output_device_v2_send_current_mode(change->device->resource, change->mode->resource);
     kde_output_device_v2_send_done(change->device->resource);
     kde_output_configuration_v2_send_applied(resource);
-    event("applied", change->device->screen->name, change->mode->rate);
+    if (change->mode->rate == 160000 && scenario("pause-after-restore")) {
+        // Deliver the apply response but hold the roundtrip completion until
+        // the test has killed the service including its native worker.
+        wl_client_flush(client);
+        event("applied", change->device->screen->name, change->mode->rate);
+        for (int wait = 0; scenario("pause-after-restore") && wait < 500; ++wait) {
+            usleep(10000);
+        }
+    } else {
+        event("applied", change->device->screen->name, change->mode->rate);
+    }
 }
 
 static const struct kde_output_configuration_v2_interface config_requests = {

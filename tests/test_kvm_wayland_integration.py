@@ -6,6 +6,7 @@ set JAMES_OS_KVM_FIXTURE to its executable path. Tests only change the fixture.
 """
 
 from base64 import b64encode
+import fcntl
 import hashlib
 import json
 import os
@@ -43,6 +44,7 @@ class PackagedWaylandTests(unittest.TestCase):
             "KVM_DISPLAY_POLL_INTERVAL_SECONDS": "0.1",
             "KVM_DISPLAY_SETTLE_DELAY_SECONDS": "0.25", "KVM_DISPLAY_SETTLE_ATTEMPTS": "20",
         }
+        self.environment = {key: str(value) for key, value in environment.items()}
         with self.envfile.open("x") as output:
             for name, value in environment.items():
                 print(f"{name}={value}", file=output)
@@ -175,13 +177,94 @@ class PackagedWaylandTests(unittest.TestCase):
         self.reconnect()
         self.wait(lambda: "KWin did not acknowledge" in self.journal(), "first restore rejected")
         self.assertTrue(self.pending.is_file())
-        self.assertEqual(json.loads(self.pending.read_text())["attempts"], 1)
+        rejected_record = json.loads(self.pending.read_text())
+        self.assertEqual(rejected_record["attempts"], 1)
+        self.assertEqual(rejected_record["phase"], "spent")
         rejected = time.monotonic()
         self.scenario("normal")
         self.wait(lambda: "applied DP-2 160000" in self.events(), "restore retried")
         self.assertGreater(time.monotonic() - rejected, 7.5)
         self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
                                            "mode DP-2 160000", "mode DP-2 160000", "applied DP-2 160000"])
+
+    def start_confirmed_pulse(self):
+        self.start()
+        self.reconnect()
+        self.wait(self.pending.is_file, "confirmed pulse")
+        record = json.loads(self.pending.read_text())
+        self.assertEqual(record["phase"], "confirmed")
+        return record
+
+    def test_observed_120_without_160_revokes_before_the_dwell(self):
+        record = self.start_confirmed_pulse()
+        self.scenario("120-without-160")
+        self.wait(lambda: "sample-without-160 DP-2 120000" in self.events(), "120 Hz snapshot")
+        self.wait(lambda: "right mode is 3840x2160 at 120 Hz" in self.journal(), "ownership revoked")
+        self.assertLess(time.monotonic(), record["after"])
+        self.assertFalse(self.pending.exists())
+        self.write(self.root / "right-rate", 59997)
+        self.scenario("normal")
+        time.sleep(max(0, record["after"] - time.monotonic()) + 0.7)
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
+
+    def test_replacement_edid_revokes_a_retry_even_when_original_returns(self):
+        self.scenario("reject-restore")
+        self.start_confirmed_pulse()
+        self.wait(lambda: "explicitly rejected" in self.journal(), "first restore rejected")
+        retry_after = json.loads(self.pending.read_text())["retry_after"]
+        edid = self.drm / "card1-DP-2/edid"
+        replacement = edid.with_suffix(".new")
+        replacement.write_bytes(EDIDS[2])
+        replacement.replace(edid)
+        self.wait(lambda: "DRM topology changed or is ambiguous" in self.journal(), "ownership revoked")
+        self.assertFalse(self.pending.exists())
+        self.connector(1, "connected")
+        self.write(self.root / "right-rate", 59997)
+        self.scenario("normal")
+        time.sleep(max(0, retry_after - time.monotonic()) + 0.7)
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
+                                           "mode DP-2 160000"])
+
+    def test_kill_after_accepted_restore_leaves_a_new_user_low_untouched(self):
+        self.scenario("pause-after-restore")
+        self.start_confirmed_pulse()
+        self.wait(lambda: "applied DP-2 160000" in self.events(), "compositor accepted the restore")
+        spent = json.loads(self.pending.read_text())
+        self.assertEqual(spent["phase"], "spent")
+        self.kill_and_restart()
+        self.write(self.root / "right-rate", 59997)
+        self.scenario("normal")
+        self.wait(lambda: not self.pending.exists(), "spent record discarded on restart")
+        time.sleep(max(0, spent["retry_after"] - time.monotonic()) + 0.7)
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
+                                           "mode DP-2 160000", "applied DP-2 160000"])
+        self.assertEqual((self.root / "right-rate").read_text().strip(), "59997")
+
+    def test_earlier_confirmed_journal_has_no_restore_authority(self):
+        self.pending.parent.mkdir()
+        self.pending.write_text('{"phase":"confirmed","attempts":1}')
+        self.write(self.root / "right-rate", 59997)
+        self.start()
+        self.assertIn("discarded a previous or spent pulse record", self.journal())
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.mutations(), [])
+
+    def test_manual_exits_and_unlocks_after_the_third_rejected_restore(self):
+        self.scenario("reject-restore")
+        with subprocess.Popen(
+            ["/usr/bin/kvm-display-recover", "--once"],
+            env={**os.environ, **self.environment},
+        ) as manual:
+            try:
+                self.wait(lambda: self.events().count("mode DP-2 160000") == 3,
+                          "third restore request", seconds=24)
+                self.assertEqual(manual.wait(timeout=1.5), 1)
+            finally:
+                if manual.poll() is None:
+                    manual.kill()
+        self.assertFalse(self.pending.exists())
+        with self.pending.with_name("lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_no_wayland_socket_leaves_the_service_inert(self):
         with self.envfile.open("a") as output:

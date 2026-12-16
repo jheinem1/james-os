@@ -78,7 +78,12 @@ with both outputs reporting DPMS on. The service records restore ownership
 only after KWin acknowledges the 60 Hz apply and the same connection
 reports the selected timing on the verified right display. If interrupted
 before that confirmation is saved, select the desired refresh in Display
-Configuration. Earlier intent journals cannot authorize a restore.
+Configuration. Earlier journals cannot authorize a restore. A changed
+timing, changed profile, or ambiguous output state cancels recovery as
+soon as it is observed. The service consumes the saved authority before
+requesting 160 Hz. Only the same running process can retry an explicit
+rejection with unchanged readback. If the result is uncertain, select
+the desired refresh in Display Configuration.
 
 Older per-user systemd overrides pointing to a private executable must be
 removed to use the image's implementation; the per-user environment file

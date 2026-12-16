@@ -21,6 +21,7 @@ PULSE_COOLDOWN_SECONDS = 30
 COMMAND_TIMEOUT = 5
 RESTORE_LIMIT = 3
 RETRY_SECONDS = 8
+JOURNAL_VERSION = 3
 QUERY_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
 
@@ -79,6 +80,10 @@ class GuardBlocked(OSError):
     """The native guard exited before sending a mode request."""
 
 
+class ApplyRejected(OSError):
+    """The compositor explicitly rejected the request and readback stayed unchanged."""
+
+
 def query(action, connectors, **changes):
     try:
         result = subprocess.run(
@@ -90,6 +95,8 @@ def query(action, connectors, **changes):
         reason = exc.stderr.strip() or f"Wayland transaction exited with status {exc.returncode}"
         if exc.returncode == 2:
             raise GuardBlocked(reason) from exc
+        if exc.returncode == 4:
+            raise ApplyRejected(reason) from exc
         raise OSError(reason) from exc
     return json.loads(result.stdout)
 
@@ -168,11 +175,19 @@ class Recovery:
         self.stable_sample = None
         self.stable_since = 0
         self.pending = None
+        self.restored = False
         try:
             saved = json.loads(journal.read_text())
         except FileNotFoundError:
             return
+        if saved.get("version") != JOURNAL_VERSION or saved.get("phase") == "spent":
+            self.clear("discarded a previous or spent pulse record without restore authority")
+            return
         if (saved["pair"] != identities or saved["phase"] != "confirmed"
+                or not isinstance(saved["connectors"], dict)
+                or saved["connectors"].keys() != set(identities)
+                or not all(isinstance(name, str) and name for name in saved["connectors"].values())
+                or len(set(saved["connectors"].values())) != 2
                 or not is_pulse_timing(saved["low"]) or saved["high"] != HIGH
                 or not isinstance(saved["profile"], dict)
                 or saved["profile"].keys() != {"left", "right"}
@@ -226,48 +241,55 @@ class Recovery:
             raise
         self.baseline = self.reconnect_until = None
         self.pulse_not_before = time.monotonic() + PULSE_COOLDOWN_SECONDS
-        self.save({"pair": self.identities, "phase": "confirmed", "profile": expected[0],
+        self.restored = False
+        self.save({"version": JOURNAL_VERSION, "pair": self.identities, "connectors": connectors,
+                   "phase": "confirmed", "profile": expected[0],
                    "high": HIGH, "low": low, "after": time.monotonic() + PULSE_SECONDS,
                    "retry_after": 0, "attempts": 0})
         log(f"confirmed the 60 Hz pulse on {connectors[self.identities[1]]}")
 
+    def owns_current_mode(self, observed):
+        settings, selected, high_available, low_available = observed
+        if selected == HIGH:
+            self.restored = True
+            self.clear("right monitor verified at 4K/160 Hz; cleared confirmed pulse")
+        elif selected != self.pending["low"]:
+            self.clear(f"canceled pending restore: right mode is {describe_mode(selected)}, "
+                       f"expected the owned {describe_mode(self.pending['low'])} timing")
+        elif changed := changed_settings(self.pending["profile"], settings):
+            self.clear(f"canceled pending restore: settings changed ({changed})")
+        elif not high_available or not low_available:
+            self.clear("canceled pending restore: required timing is missing or ambiguous")
+        return self.pending is not None
+
     def restore(self, connectors, expected, now):
         pending = self.pending
-        if now < pending["after"]:
+        if now < max(pending["after"], pending["retry_after"]):
             return
-        settings, selected, high_available, low_available = expected
-        if selected == HIGH:
-            self.clear("right monitor verified at 4K/160 Hz; cleared confirmed pulse")
-            return
-        if not high_available or not low_available:
-            return
-        changed = changed_settings(pending["profile"], settings)
-        if changed:
-            self.clear(f"canceled pending restore: settings changed ({changed})")
-            return
-        if selected != pending["low"]:
-            self.clear(f"canceled pending restore: right mode is {describe_mode(selected)}, "
-                       f"expected the owned {describe_mode(pending['low'])} timing")
-            return
-        if now < pending["retry_after"] or pending["attempts"] >= RESTORE_LIMIT:
-            return
-        self.save({**pending, "retry_after": now + RETRY_SECONDS,
+        # Consume durable authority before dispatch. On restart the request
+        # may have succeeded, regardless of whether we handled the reply.
+        self.save({**pending, "phase": "spent", "retry_after": now + RETRY_SECONDS,
                    "attempts": pending["attempts"] + 1})
         try:
             self.apply(connectors, expected, HIGH)
-        except GuardBlocked:
-            self.save(pending)
+        except ApplyRejected:
+            if self.pending["attempts"] >= RESTORE_LIMIT:
+                self.clear("restore requests exhausted; discarded restore authority")
+            # Only this running daemon may retry a verified rejection. The
+            # spent record cannot authorize recovery in a later process.
             raise
         except QUERY_ERRORS:
-            if self.pending["attempts"] == RESTORE_LIMIT:
-                log("restore requests exhausted; waiting for a verified 160 Hz readback")
+            self.clear("restore result blocked or uncertain; discarded restore authority")
             raise
+        self.restored = True
         self.clear(f"confirmed the 4K/160 Hz restore on {connectors[self.identities[1]]}")
 
     def tick(self):
         now = time.monotonic()
         drm = drm_outputs(self.root)
         identities = set(self.identities)
+        if self.pending is not None and (drm is None or drm.connected != self.pending["connectors"]):
+            self.clear("canceled pending restore: DRM topology changed or is ambiguous")
         if (self.baseline is not None and self.missing_since is None
                 and self.reconnect_until is None
                 and now - self.baseline_at > BASELINE_GRACE_SECONDS):
@@ -306,8 +328,15 @@ class Recovery:
                 return
             self.next_baseline = now + 2
 
-        pair = read_pair(connectors, self.identities)
+        try:
+            pair = read_pair(connectors, self.identities)
+        except QUERY_ERRORS:
+            if self.pending is not None:
+                self.clear("canceled pending restore: Wayland state is unavailable")
+            raise
         if pair is None or connected_outputs(self.root) != connectors:
+            if self.pending is not None:
+                self.clear("canceled pending restore: Wayland and DRM identities are ambiguous")
             self.reconnect_reason = "Wayland and DRM did not agree on the connected outputs"
             self.stable_sample = None
             return
@@ -321,6 +350,10 @@ class Recovery:
         low = self.pending["low"] if self.pending is not None else self.baseline[1]
         observed = selection(pair, low)
         settings, selected, high_available, low_available = observed
+        # Revocation precedes settle, dwell and backoff. A later return to the
+        # same low timing cannot undo evidence that the pulse no longer owns it.
+        if self.pending is not None and not self.owns_current_mode(observed):
+            return
         sample = (connectors, observed)
         now = time.monotonic()
         if sample != self.stable_sample:
@@ -358,7 +391,10 @@ def run(root, identities, runtime, oneshot):
     attempts = int(os.getenv("KVM_DISPLAY_SETTLE_ATTEMPTS", "12"))
     try:
         recovery = Recovery(root, identities, runtime / "pending-v2.json", settle, attempts)
-    except (*QUERY_ERRORS, IndexError) as exc:
+    except (*QUERY_ERRORS, IndexError, AttributeError) as exc:
+        if oneshot:
+            log(f"cannot validate the confirmed pulse record: {exc}")
+            return 1
         pause(f"cannot validate the confirmed pulse record; recovery is paused: {exc}")
     if (runtime / "pending-v1.json").exists():
         log("ignoring pre-confirmation pulse journal; choose any needed mode in Display Configuration")
@@ -370,11 +406,11 @@ def run(root, identities, runtime, oneshot):
         low = pulse_mode(pair) if pair else None
         if not low:
             log("manual reset skipped: display pair did not match the verified layout")
-            return
+            return 1
         recovery.start_pulse(connectors, selection(pair, low), low)
         if recovery.pending is None:
             log(f"manual reset skipped: {recovery.reconnect_reason}")
-            return
+            return 1
     last_error = None
     next_log = 0
     while True:
@@ -389,7 +425,7 @@ def run(root, identities, runtime, oneshot):
                 log(f"display verification or request blocked: {reason}")
                 last_error, next_log = reason, time.monotonic() + 60
         if oneshot and recovery.pending is None:
-            return
+            return int(not recovery.restored)
         time.sleep(poll)
 
 
@@ -406,12 +442,12 @@ def main():
     runtime.mkdir(mode=0o700, exist_ok=True)
     with (runtime / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(root, identities, runtime, sys.argv[1:] == ["--once"])
+        return run(root, identities, runtime, sys.argv[1:] == ["--once"])
 
 
 if __name__ == "__main__":
     try:
-        main()
+        sys.exit(main())
     except QUERY_ERRORS as exc:
         log(str(exc))
         sys.exit(1)
