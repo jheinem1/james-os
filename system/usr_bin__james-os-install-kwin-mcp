@@ -3,10 +3,10 @@
 set -euo pipefail
 
 repository=jheinem1/kwin-mcp-mcp2
-version=0.7.1+mcp2.jamesos.5
-source_commit=b1d26d3002ca7d3e4c473aeb71f5d160c1881d7d
-wheel=kwin_mcp-0.7.1+mcp2.jamesos.5-py3-none-any.whl
-sha256=edd973fbace836edda7e0939d3e26f0a47b69f18020bc5e3dabefe6b154b48c2
+version=0.7.1+mcp2.jamesos.6
+source_commit=16e0ab39241d430737a8493f53ef69300f880699
+wheel=kwin_mcp-0.7.1+mcp2.jamesos.6-py3-none-any.whl
+sha256=4f591dc3a8600d396305d60712a5a8303c7c3d9ff638c9025847d57fe866eeee
 
 if [[ $# == 1 && $1 == --version ]]; then
   printf '%s (%s @ %s)\n' "$version" "$repository" "$source_commit"

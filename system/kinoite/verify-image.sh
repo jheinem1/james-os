@@ -30,7 +30,23 @@ test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4
 test -x /usr/lib/1Password/1Password-BrowserSupport
 test -x /usr/bin/op
 test -x /usr/bin/james-os-install-kwin-mcp
-/usr/bin/james-os-install-kwin-mcp --verified-wheel >/dev/null
+wheel=$(/usr/bin/james-os-install-kwin-mcp --verified-wheel)
+# The portal identifies the requester using this exact packaged desktop entry.
+python3 -I - "$wheel" <<'PY'
+import sys
+from pathlib import Path
+from zipfile import ZipFile
+
+entry = Path("/usr/share/applications/io.github.jheinem1.KWinMCP.desktop")
+if not entry.is_file() or entry.is_symlink():
+    raise SystemExit("Expected a regular KWin MCP desktop entry")
+info = entry.stat()
+if info.st_uid != 0 or (info.st_mode & 0o7777) != 0o644:
+    raise SystemExit("Unexpected KWin MCP desktop entry owner or permissions")
+with ZipFile(sys.argv[1]) as archive:
+    if entry.read_bytes() != archive.read(f"kwin_mcp/{entry.name}"):
+        raise SystemExit("KWin MCP desktop entry differs from the verified wheel")
+PY
 # KWin MCP uses a separate AT-SPI bus in its virtual sessions.
 rpm -q dbus-daemon
 test -x /usr/bin/dbus-daemon
