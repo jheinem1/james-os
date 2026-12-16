@@ -71,11 +71,14 @@ after a KVM switch. Set both `KVM_DISPLAY_LEFT_EDID_SHA256` and
 SHA-256 hashes of the physical displays' connected `/sys/class/drm/*/edid`
 files (not connector names). The service then briefly selects the right
 monitor's preferred 4K/60 Hz timing and restores 160 Hz after verifying the
-same enabled layout, monitor identities, and modes. It never enables a
-disabled output or changes position, color, priority, or focus. The last
-verified layout is retained through brief unreadable EDIDs or incomplete
-display snapshots, not across a confirmed profile change. If verification
-fails, the recovery is skipped.
+same enabled layout, monitor identities, and modes. It requires an explicit
+DRM disconnect on the last verified right connector. KWin's Wayland output
+and mode objects select the exact target in one mode-only configuration,
+with both outputs reporting DPMS on. The service records restore ownership
+only after KWin acknowledges the 60 Hz apply and the same connection
+reports the selected timing on the verified right display. If interrupted
+before that confirmation is saved, select the desired refresh in Display
+Configuration. Earlier intent journals cannot authorize a restore.
 
 Older per-user systemd overrides pointing to a private executable must be
 removed to use the image's implementation; the per-user environment file

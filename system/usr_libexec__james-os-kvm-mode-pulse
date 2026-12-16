@@ -7,40 +7,25 @@ import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
-from urllib.parse import unquote
+from typing import NamedTuple
 
-
-UHD = {"width": 3840, "height": 2160}
-HIGH = [3840, 2160, 160000]
+UHD = [3840, 2160]
+HIGH = [*UHD, 160000]
 PULSE_SECONDS = 1.6
 BASELINE_GRACE_SECONDS = 12
 PULSE_COOLDOWN_SECONDS = 30
 COMMAND_TIMEOUT = 5
 RESTORE_LIMIT = 3
 RETRY_SECONDS = 8
-# These are the selected settings needed to preserve both outputs. Extra
-# KScreen fields such as reported brightness and physical size can change
-# when a connector drops its capabilities and is enumerated again.
-PROFILE_FIELDS = {
-    "enabled", "size", "pos", "scale", "rotation", "priority", "replicationSource",
-    "hdr", "wcg", "vrrPolicy", "rgbRange", "iccProfilePath", "sdr-brightness",
-    "overscan", "maxBpc", "followPreferredMode",
-}
-LEGACY_IGNORED_FIELDS = {"id", "name", "currentModeId", "modes", "preferredModes"}
 QUERY_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
 
 
-class SessionUnavailable(OSError):
-    pass
-
-
 def log(message):
-    print(f"[kvm-display-recover] {message}", flush=True)
+    print(f"[kvm-display-recover] {message}", file=sys.stderr, flush=True)
 
 
 def pause(message):
@@ -49,149 +34,120 @@ def pause(message):
         time.sleep(60)
 
 
+class DrmSnapshot(NamedTuple):
+    connected: dict
+    disconnected: set
+
+
 def drm_outputs(root):
-    by_edid = {}
+    connected = {}
+    disconnected = set()
     names = set()
     for status in root.glob("card*-*/status"):
         match = re.fullmatch(r"card[0-9]+-(.+)", status.parent.name)
         if not match or match[1].startswith("Writeback-"):
             continue
+        name = match[1]
+        if name in names:
+            return None
+        names.add(name)
         try:
-            if status.read_text().strip() != "connected":
+            state = status.read_text().strip()
+            if state == "disconnected":
+                disconnected.add(name)
                 continue
+            if state != "connected":
+                return None
             edid = (status.parent / "edid").read_bytes()
         except OSError:
             return None
-        if len(edid) < 128 or not edid.startswith(b"\x00\xff\xff\xff\xff\xff\xff\x00"):
+        if len(edid) < 128 or not edid.startswith(bytes.fromhex("00ffffffffffff00")):
             return None
         identity = hashlib.sha256(edid).hexdigest()
-        name = match[1]
-        if identity in by_edid or name in names:
+        if identity in connected:
             return None
-        by_edid[identity] = name
-        names.add(name)
-    return by_edid
+        connected[identity] = name
+    return DrmSnapshot(connected, disconnected)
 
 
-def session_environment():
-    env = {**os.environ, "QT_QPA_PLATFORM": "wayland"}
-    runtime = env.get("XDG_RUNTIME_DIR", "")
-    display = env.get("WAYLAND_DISPLAY")
-    if not os.path.isabs(runtime) or not display:
-        raise SessionUnavailable("missing Wayland session environment")
-    # An inherited file descriptor would make Qt bypass the socket we checked.
-    env.pop("WAYLAND_SOCKET", None)
-    bus = env.get("DBUS_SESSION_BUS_ADDRESS") or f"unix:path={runtime}/bus"
-    env["DBUS_SESSION_BUS_ADDRESS"] = bus
-    prefix = "unix:path="
-    bus_path = unquote(bus[len(prefix):].split(",", 1)[0]) if bus.startswith(prefix) else ""
-    if not os.path.isabs(bus_path) or ";" in bus:
-        raise SessionUnavailable("missing local session bus address")
-    for name, path in (("Wayland", os.path.join(runtime, display)), ("session bus", bus_path)):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
-                probe.settimeout(0.25)
-                probe.connect(path)
-        except (OSError, ValueError) as exc:
-            raise SessionUnavailable(f"{name} socket unavailable: {exc}") from exc
-    return env
+def connected_outputs(root):
+    snapshot = drm_outputs(root)
+    return snapshot.connected if snapshot is not None else None
 
 
-def query(*args):
-    return subprocess.check_output(("kscreen-doctor", *args), text=True, timeout=COMMAND_TIMEOUT,
-                                   env=session_environment())
+class GuardBlocked(OSError):
+    """The native guard exited before sending a mode request."""
+
+
+def query(action, connectors, **changes):
+    try:
+        result = subprocess.run(
+            ["/usr/libexec/james-os-kvm-wayland", action],
+            input=json.dumps({"connectors": connectors, **changes}),
+            capture_output=True, text=True, timeout=COMMAND_TIMEOUT, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        reason = exc.stderr.strip() or f"Wayland transaction exited with status {exc.returncode}"
+        if exc.returncode == 2:
+            raise GuardBlocked(reason) from exc
+        raise OSError(reason) from exc
+    return json.loads(result.stdout)
 
 
 def read_pair(connectors, identities):
-    outputs = json.loads(query("-j"))["outputs"]
-    connected = [out for out in outputs if out["connected"] is True]
-    by_name = {out["name"]: out for out in connected}
-    if len(connected) != 2 or by_name.keys() != set(connectors.values()):
-        return None
-    pair = tuple(by_name[connectors[identity]] for identity in identities)
-    if (not all(PROFILE_FIELDS <= out.keys() and type(out["id"]) is int for out in pair)
-            or pair[0]["id"] == pair[1]["id"]):
+    pair = query("read", connectors)
+    if len(pair) != 2 or [output["edid"] for output in pair] != identities:
         return None
     return pair
 
 
-def mode_key(mode):
-    return [mode["size"]["width"], mode["size"]["height"], round(mode["refreshRate"] * 1000)]
+def unique_mode(output, timing):
+    return sum(mode["timing"] == timing for mode in output["modes"]) == 1
 
 
-def current_mode(output):
-    matches = [mode for mode in output["modes"] if mode["id"] == output["currentModeId"]]
-    return mode_key(matches[0]) if len(matches) == 1 else None
-
-
-def unique_mode(output, key):
-    matches = [mode["id"] for mode in output["modes"] if mode_key(mode) == key]
-    return matches[0] if len(matches) == 1 else None
-
-
-def profile(pair, left_mode):
-    left, right = ({key: out[key] for key in PROFILE_FIELDS} for out in pair)
-    return {"left": {**left, "mode": left_mode}, "right": right}
+def profile(pair):
+    left, right = pair
+    return {"left": {**left["settings"], "mode": left["current"]},
+            "right": right["settings"]}
 
 
 def changed_settings(before, after):
     return ", ".join(f"{side}.{key}" for side in ("left", "right")
-                     for key in sorted(after[side]) if before[side][key] != after[side][key])
-
-
-def legacy_fingerprint(pair, left_mode):
-    # Older pulse records only contain the hash of the full KScreen snapshot.
-    settings = [
-        {key: value for key, value in out.items() if key not in LEGACY_IGNORED_FIELDS}
-        for out in pair
-    ]
-    return hashlib.sha256(json.dumps([settings, left_mode], sort_keys=True).encode()).hexdigest()
-
-
-def valid_profile(settings):
-    if isinstance(settings, str):
-        return re.fullmatch(r"[a-f0-9]{64}", settings) is not None
-    return (isinstance(settings, dict) and settings.keys() == {"left", "right"}
-            and isinstance(settings["left"], dict) and isinstance(settings["right"], dict)
-            and settings["left"].keys() == PROFILE_FIELDS | {"mode"}
-            and settings["right"].keys() == PROFILE_FIELDS)
+                     for key in sorted(before[side].keys() | after[side].keys())
+                     if before[side].get(key) != after[side].get(key))
 
 
 def selection(pair, low):
-    """Only fields that identify and constrain the requested change."""
-    left, right = pair
-    return (profile(pair, current_mode(left)), current_mode(right),
-            right["id"], unique_mode(right, HIGH), unique_mode(right, low))
+    right = pair[1]
+    return (profile(pair), right["current"], unique_mode(right, HIGH), unique_mode(right, low))
+
+
+def is_pulse_timing(timing):
+    return timing[:2] == UHD and 59990 <= timing[2] <= 60010
 
 
 def describe_mode(mode):
     return f"{mode[0]}x{mode[1]} at {mode[2] / 1000:g} Hz"
 
 
-def pulse_mode(pair, right_mode):
+def pulse_mode(pair):
     left, right = pair
-    if not (left["enabled"] and right["enabled"] and right["hdr"] is False
-            and left["rotation"] == right["rotation"] == 1
-            and left["replicationSource"] == right["replicationSource"] == 0
-            and left["priority"] > 0 and right["priority"] > 0
-            and left["priority"] != right["priority"]
-            and left["scale"] > 0
-            and left["pos"]["x"] + left["size"]["width"] / left["scale"] <= right["pos"]["x"]
-            and right["size"] == UHD
-            and right_mode == HIGH
-            and unique_mode(right, right_mode) is not None):
+    left_settings, right_settings = left["settings"], right["settings"]
+    if not (left_settings["enabled"] == right_settings["enabled"] == 1
+            and right_settings["hdr"] == 0 and left_settings["rotation"] == right_settings["rotation"] == 0
+            and left_settings["replicationSource"] == right_settings["replicationSource"] == ""
+            and left_settings["priority"] > 0 and right_settings["priority"] > 0
+            and left_settings["priority"] != right_settings["priority"]
+            and left_settings["scale"] > 0
+            and left_settings["pos"]["x"] + left["current"][0] / left_settings["scale"]
+            <= right_settings["pos"]["x"]
+            and right["current"] == HIGH and unique_mode(right, HIGH)):
         return None
-
-    # Preserve the existing preferred 60 Hz timing. The right monitor also exposes an
-    # alternate 4K timing at exactly 60 Hz. Track the exact selected timing.
-    candidates = [m for m in right["modes"] if m["size"] == UHD
-                  and 59990 <= mode_key(m)[2] <= 60010]
-    preferred = [m for m in candidates if m["id"] in right["preferredModes"]]
+    candidates = [m for m in right["modes"] if is_pulse_timing(m["timing"])]
+    preferred = [m for m in candidates if m["preferred"]]
     choices = preferred or candidates
-    if len(choices) == 1:
-        low = mode_key(choices[0])
-        if unique_mode(right, low) is not None:
-            return low
+    if len(choices) == 1 and unique_mode(right, choices[0]["timing"]):
+        return choices[0]["timing"]
     return None
 
 
@@ -214,22 +170,21 @@ class Recovery:
         self.pending = None
         try:
             saved = json.loads(journal.read_text())
-            if (saved["pair"] != identities or saved["high"] != HIGH
-                    or saved["low"][:2] != [3840, 2160]
-                    or not 59990 <= saved["low"][2] <= 60010
-                    or not valid_profile(saved["profile"])
-                    or type(saved["attempts"]) is not int
-                    or not 0 <= saved["attempts"] <= RESTORE_LIMIT
-                    or not all(0 <= saved[key] <= time.monotonic() + RETRY_SECONDS
-                               for key in ("after", "retry_after"))):
-                raise ValueError("invalid pending restore")
-            self.pending = saved
         except FileNotFoundError:
-            pass
+            return
+        if (saved["pair"] != identities or saved["phase"] != "confirmed"
+                or not is_pulse_timing(saved["low"]) or saved["high"] != HIGH
+                or not isinstance(saved["profile"], dict)
+                or saved["profile"].keys() != {"left", "right"}
+                or not all(isinstance(part, dict) for part in saved["profile"].values())
+                or type(saved["attempts"]) is not int
+                or not 0 <= saved["attempts"] <= RESTORE_LIMIT
+                or not all(0 <= saved[key] <= time.monotonic() + RETRY_SECONDS
+                           for key in ("after", "retry_after"))):
+            raise ValueError("invalid confirmed restore record")
+        self.pending = saved
 
     def save(self, pending):
-        # Publish the complete record before requesting a mode change. A SIGKILL
-        # or service restart can leave the old or new record, never partial JSON.
         with tempfile.NamedTemporaryFile(mode="w", dir=self.journal.parent, delete=False) as out:
             temporary = Path(out.name)
             try:
@@ -241,76 +196,52 @@ class Recovery:
                 temporary.unlink(missing_ok=True)
         self.pending = pending
 
-    def clear(self, message=None):
+    def clear(self, message):
         self.journal.unlink(missing_ok=True)
         self.pending = None
         self.next_baseline = 0
-        if message:
-            log(message)
+        log(message)
 
-    def write_blocker(self, connectors, expected, low):
-        power = query("--dpms", "show").splitlines()
-        if not all(f"dpms mode for screen {name}: on" in power for name in connectors.values()):
-            return "both outputs must report DPMS on"
-        if drm_outputs(self.root) != connectors:
-            return "DRM connector identity changed during verification"
-        actual = read_pair(connectors, self.identities)
-        if actual is None or selection(actual, low) != expected:
-            return "KScreen settings, selected timing or target ID changed during verification"
-        if drm_outputs(self.root) != connectors:
-            return "DRM connector identity changed during verification"
-        return None
+    def apply(self, connectors, expected, target):
+        settings, selected, _, _ = expected
+        left = dict(settings["left"])
+        left_mode = left.pop("mode")
+        result = query("apply", connectors, settings=[left, settings["right"]],
+                       current=[left_mode, selected], target=target)
+        if result is not True:
+            raise OSError("mode change has no compositor confirmation")
 
     def start_pulse(self, connectors, expected, low):
-        self.reconnect_reason = self.write_blocker(connectors, expected, low)
-        if self.reconnect_reason:
-            return
-        settings, _, output_id, _, low_id = expected
-        # Until the command returns cleanly, allow for it to take its entire
-        # timeout and apply just before disconnect or service termination.
-        pending = {"pair": self.identities, "profile": settings, "high": HIGH, "low": low,
-                   "after": time.monotonic() + COMMAND_TIMEOUT + PULSE_SECONDS,
-                   "retry_after": 0, "attempts": 0}
-        self.save(pending)
+        # On rejection, timeout or interruption there is no restore authority.
+        # A crash after successful apply but before saving can leave the panel
+        # at 60 Hz. A later user-selected 60 Hz must never be treated as ours.
         try:
-            self.reconnect_reason = self.write_blocker(connectors, expected, low)
+            self.apply(connectors, expected, low)
+        except GuardBlocked as exc:
+            self.reconnect_reason = str(exc)
+            return
         except QUERY_ERRORS:
-            self.clear("verification failed before the 60 Hz request")
-            raise
-        if self.reconnect_reason:
-            self.clear()
-            return
-        self.baseline = self.reconnect_until = None
-        try:
+            self.baseline = self.reconnect_until = None
             self.pulse_not_before = time.monotonic() + PULSE_COOLDOWN_SECONDS
-            query(f"output.{output_id}.mode.{low_id}")
-        except SessionUnavailable:
-            self.clear("session became unavailable before the 60 Hz request")
             raise
-        log(f"requested the 60 Hz pulse on {connectors[self.identities[1]]}")
-        self.save({**pending, "after": time.monotonic() + PULSE_SECONDS})
+        self.baseline = self.reconnect_until = None
+        self.pulse_not_before = time.monotonic() + PULSE_COOLDOWN_SECONDS
+        self.save({"pair": self.identities, "phase": "confirmed", "profile": expected[0],
+                   "high": HIGH, "low": low, "after": time.monotonic() + PULSE_SECONDS,
+                   "retry_after": 0, "attempts": 0})
+        log(f"confirmed the 60 Hz pulse on {connectors[self.identities[1]]}")
 
-    def restore(self, connectors, pair, expected, now):
+    def restore(self, connectors, expected, now):
         pending = self.pending
         if now < pending["after"]:
             return
-        right = pair[1]
-        settings, selected, output_id, original, low_id = expected
-        if original is None:
+        settings, selected, high_available, low_available = expected
+        if selected == HIGH:
+            self.clear("right monitor verified at 4K/160 Hz; cleared confirmed pulse")
             return
-        if selected == pending["high"]:
-            self.clear("right monitor verified at 4K/160 Hz; cleared pending pulse")
+        if not high_available or not low_available:
             return
-        # Incomplete mode tables can appear during a reconnect. Wait for the
-        # exact high and low timings before interpreting another mode as a choice.
-        if low_id is None:
-            return
-        saved_settings = pending["profile"]
-        if isinstance(saved_settings, str):
-            legacy = legacy_fingerprint(pair, settings["left"]["mode"])
-            changed = "" if legacy == saved_settings else "legacy profile"
-        else:
-            changed = changed_settings(saved_settings, settings)
+        changed = changed_settings(pending["profile"], settings)
         if changed:
             self.clear(f"canceled pending restore: settings changed ({changed})")
             return
@@ -318,53 +249,42 @@ class Recovery:
             self.clear(f"canceled pending restore: right mode is {describe_mode(selected)}, "
                        f"expected the owned {describe_mode(pending['low'])} timing")
             return
-        if (now < pending["retry_after"] or pending["attempts"] >= RESTORE_LIMIT
-                or self.write_blocker(connectors, expected, pending["low"])):
+        if now < pending["retry_after"] or pending["attempts"] >= RESTORE_LIMIT:
             return
-        self.save({**pending, "retry_after": time.monotonic() + RETRY_SECONDS,
+        self.save({**pending, "retry_after": now + RETRY_SECONDS,
                    "attempts": pending["attempts"] + 1})
         try:
-            blocker = self.write_blocker(connectors, expected, pending["low"])
+            self.apply(connectors, expected, HIGH)
+        except GuardBlocked:
+            self.save(pending)
+            raise
         except QUERY_ERRORS:
-            self.save(pending)
-            raise
-        if blocker:
-            # The connector or profile changed before the command was issued.
-            self.save(pending)
-            return
-        try:
-            query(f"output.{output_id}.mode.{original}")
-        except SessionUnavailable:
-            self.save(pending)
-            raise
-        finally:
             if self.pending["attempts"] == RESTORE_LIMIT:
                 log("restore requests exhausted; waiting for a verified 160 Hz readback")
-        log(f"requested the owned 4K/160 Hz restore on {right['name']} "
-            f"(attempt {self.pending['attempts']}/{RESTORE_LIMIT})")
+            raise
+        self.clear(f"confirmed the 4K/160 Hz restore on {connectors[self.identities[1]]}")
 
     def tick(self):
         now = time.monotonic()
-        connectors = drm_outputs(self.root)
+        drm = drm_outputs(self.root)
         identities = set(self.identities)
-        # During a KVM transition, sysfs can report "connected" while its
-        # EDID is temporarily empty, or KScreen can be a poll behind DRM.
-        # Retain the last verified sample across that brief blind spot.
         if (self.baseline is not None and self.missing_since is None
                 and self.reconnect_until is None
                 and now - self.baseline_at > BASELINE_GRACE_SECONDS):
             self.baseline = None
-        if connectors is None:
+        if drm is None:
             self.stable_sample = None
             if self.reconnect_until is not None:
-                self.reconnect_reason = "DRM identity was unavailable"
+                self.reconnect_reason = "DRM identity or connector status was unavailable"
             return
+        connectors = drm.connected
         if connectors.keys() != identities:
             self.stable_sample = None
             self.reconnect_until = None
             if not connectors.keys() < identities:
                 self.baseline = self.missing_since = None
-            elif self.identities[1] not in connectors and self.missing_since is None:
+            elif (self.baseline is not None and self.baseline[2] in drm.disconnected
+                  and self.identities[1] not in connectors and self.missing_since is None):
                 self.missing_since = now
             return
 
@@ -372,59 +292,48 @@ class Recovery:
         if self.missing_since is not None:
             absent = now - self.missing_since
             self.missing_since = None
-            if self.pending is None:
-                if self.baseline is not None:
-                    self.reconnect_until = now + self.settle * self.settle_attempts
-                    self.reconnect_reason = "KScreen settings did not settle"
-                    log(f"right monitor {right_connector} returned after {absent:.1f}s; verifying the mode pulse")
-                else:
-                    log(f"right monitor {right_connector} returned; skipped the pulse without a verified "
-                        "pre-disconnect 4K/160 Hz SDR profile")
+            if self.pending is None and self.baseline is not None:
+                self.reconnect_until = now + self.settle * self.settle_attempts
+                self.reconnect_reason = "Wayland settings did not settle"
+                log(f"right monitor {right_connector} returned after {absent:.1f}s; verifying the mode pulse")
         if self.reconnect_until is not None and now >= self.reconnect_until:
             self.baseline = self.reconnect_until = None
             log(f"skipped the pulse on {right_connector}: {self.reconnect_reason}")
 
-        if self.pending is None and self.reconnect_until is None:
+        idle = self.pending is None and self.reconnect_until is None
+        if idle:
             if now < self.next_baseline:
                 return
             self.next_baseline = now + 2
 
         pair = read_pair(connectors, self.identities)
-        if pair is None or drm_outputs(self.root) != connectors:
-            self.reconnect_reason = "KScreen and DRM did not agree on the connected outputs"
+        if pair is None or connected_outputs(self.root) != connectors:
+            self.reconnect_reason = "Wayland and DRM did not agree on the connected outputs"
             self.stable_sample = None
             return
 
-        if self.pending is None and self.reconnect_until is None:
-            left_mode, right_mode = map(current_mode, pair)
-            low = pulse_mode(pair, right_mode)
-            # A confirmed, different display configuration still immediately
-            # invalidates the old baseline. Never use it to undo a user change.
-            self.baseline = (profile(pair, left_mode), low) if left_mode and low else None
+        if idle:
+            low = pulse_mode(pair)
+            self.baseline = (profile(pair), low, right_connector) if low else None
             self.baseline_at = now
             return
 
         low = self.pending["low"] if self.pending is not None else self.baseline[1]
         observed = selection(pair, low)
-        settings, selected, _, high_id, low_id = observed
-        if not settings["left"]["mode"] or selected is None:
-            self.stable_sample = None
-            self.reconnect_reason = "one or both selected timings were missing from KScreen"
-            return
+        settings, selected, high_available, low_available = observed
         sample = (connectors, observed)
         now = time.monotonic()
         if sample != self.stable_sample:
             self.stable_sample = sample
             self.stable_since = now
-            self.reconnect_reason = "KScreen settings, timings or IDs did not settle"
+            self.reconnect_reason = "Wayland settings or timings did not settle"
             return
         if now - self.stable_since < self.settle:
             return
-
         if self.pending is not None:
-            self.restore(connectors, pair, observed, now)
+            self.restore(connectors, observed, now)
             return
-        if high_id is None or low_id is None:
+        if not high_available or not low_available:
             self.reconnect_reason = (f"4K/160 Hz or the recorded pulse timing "
                                      f"({describe_mode(low)}) was missing or ambiguous")
             return
@@ -443,17 +352,53 @@ class Recovery:
         log(f"skipped the pulse on {right_connector}: {why}")
 
 
+def run(root, identities, runtime, oneshot):
+    poll = float(os.getenv("KVM_DISPLAY_POLL_INTERVAL_SECONDS", "0.5"))
+    settle = float(os.getenv("KVM_DISPLAY_SETTLE_DELAY_SECONDS", "0.8"))
+    attempts = int(os.getenv("KVM_DISPLAY_SETTLE_ATTEMPTS", "12"))
+    try:
+        recovery = Recovery(root, identities, runtime / "pending-v2.json", settle, attempts)
+    except (*QUERY_ERRORS, IndexError) as exc:
+        pause(f"cannot validate the confirmed pulse record; recovery is paused: {exc}")
+    if (runtime / "pending-v1.json").exists():
+        log("ignoring pre-confirmation pulse journal; choose any needed mode in Display Configuration")
+    log("started; waiting to resolve a confirmed right-monitor pulse" if recovery.pending else
+        "started; watching for a verified display reconnect")
+    if oneshot and recovery.pending is None:
+        connectors = connected_outputs(root)
+        pair = read_pair(connectors, identities) if connectors and connectors.keys() == set(identities) else None
+        low = pulse_mode(pair) if pair else None
+        if not low:
+            log("manual reset skipped: display pair did not match the verified layout")
+            return
+        recovery.start_pulse(connectors, selection(pair, low), low)
+        if recovery.pending is None:
+            log(f"manual reset skipped: {recovery.reconnect_reason}")
+            return
+    last_error = None
+    next_log = 0
+    while True:
+        try:
+            recovery.tick()
+        except QUERY_ERRORS as exc:
+            recovery.stable_sample = None
+            if recovery.reconnect_until is not None:
+                recovery.reconnect_reason = "Wayland verification unavailable; see preceding service logs"
+            reason = str(exc)
+            if reason != last_error or time.monotonic() >= next_log:
+                log(f"display verification or request blocked: {reason}")
+                last_error, next_log = reason, time.monotonic() + 60
+        if oneshot and recovery.pending is None:
+            return
+        time.sleep(poll)
+
+
 def main():
     root = Path(os.getenv("KVM_DISPLAY_DRM_ROOT", "/sys/class/drm"))
     identities = [os.getenv("KVM_DISPLAY_LEFT_EDID_SHA256", ""),
                   os.getenv("KVM_DISPLAY_RIGHT_EDID_SHA256", "")]
-    if (len(set(identities)) != 2 or
-            not all(re.fullmatch(r"[0-9a-f]{64}", item) for item in identities)):
+    if len(set(identities)) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", item) for item in identities):
         return
-    oneshot = sys.argv[1:] == ["--once"]
-    poll = float(os.getenv("KVM_DISPLAY_POLL_INTERVAL_SECONDS", "0.5"))
-    settle = float(os.getenv("KVM_DISPLAY_SETTLE_DELAY_SECONDS", "0.8"))
-    attempts = int(os.getenv("KVM_DISPLAY_SETTLE_ATTEMPTS", "12"))
     runtime_dir = os.getenv("XDG_RUNTIME_DIR", "")
     if not os.path.isabs(runtime_dir):
         pause("missing user runtime directory; recovery is paused")
@@ -461,43 +406,12 @@ def main():
     runtime.mkdir(mode=0o700, exist_ok=True)
     with (runtime / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            recovery = Recovery(root, identities, runtime / "pending-v1.json", settle, attempts)
-        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
-            pause(f"cannot validate the pending pulse record; recovery is paused: {exc}")
-        log("started; waiting to resolve a recorded right-monitor pulse" if recovery.pending else
-            "started; watching for a verified display reconnect")
-        if oneshot and recovery.pending is None:
-            connectors = drm_outputs(root)
-            pair = (read_pair(connectors, identities)
-                    if connectors is not None and connectors.keys() == set(identities) else None)
-            low = pulse_mode(pair, current_mode(pair[1])) if pair else None
-            if not low or not current_mode(pair[0]):
-                log("manual reset skipped: display pair did not match the verified layout")
-                return
-            recovery.start_pulse(connectors, selection(pair, low), low)
-            if recovery.pending is None:
-                log(f"manual reset skipped: {recovery.reconnect_reason}")
-                return
-        next_session_log = 0
-        while True:
-            try:
-                recovery.tick()
-            except QUERY_ERRORS as exc:
-                recovery.stable_sample = None
-                if recovery.reconnect_until is not None:
-                    recovery.reconnect_reason = ("graphical session unavailable" if
-                                                 isinstance(exc, SessionUnavailable) else
-                                                 "KScreen query failed; see preceding service logs")
-                if not isinstance(exc, SessionUnavailable):
-                    log(f"display query or request failed: {exc}")
-                elif time.monotonic() >= next_session_log:
-                    log(f"skipping KScreen while the graphical session is unavailable: {exc}")
-                    next_session_log = time.monotonic() + 60
-            if oneshot and recovery.pending is None:
-                return
-            time.sleep(poll)
+        run(root, identities, runtime, sys.argv[1:] == ["--once"])
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except QUERY_ERRORS as exc:
+        log(str(exc))
+        sys.exit(1)

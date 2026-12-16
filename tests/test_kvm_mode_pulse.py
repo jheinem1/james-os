@@ -18,16 +18,14 @@ LOW = [3840, 2160, 59997]
 
 
 def output(index, *, enabled=True, refresh="high"):
-    attrs = {key: 0 for key in pulse.PROFILE_FIELDS}
-    return dict(
-        attrs, id=index, name=PAIR[LEFT if index == 1 else RIGHT],
-        enabled=enabled, size=pulse.UHD, pos={"x": 1920 * (index - 1), "y": 0},
-        scale=2, rotation=1, priority=index, hdr=index == 1,
-        modes=[{"id": "high", "size": pulse.UHD, "refreshRate": 160},
-               {"id": "low", "size": pulse.UHD, "refreshRate": 59.997},
-               {"id": "alternate", "size": pulse.UHD, "refreshRate": 60}],
-        preferredModes=["low"], currentModeId=refresh,
-    )
+    settings = {
+        "enabled": int(enabled), "pos": {"x": 1920 * (index - 1), "y": 0},
+        "scale": 2, "rotation": 0, "priority": index, "hdr": int(index == 1),
+        "replicationSource": "",
+    }
+    modes = {"high": pulse.HIGH, "low": LOW, "alternate": [3840, 2160, 60000]}
+    return {"settings": settings, "current": modes[refresh],
+            "modes": [{"timing": timing, "preferred": key == "low"} for key, timing in modes.items()]}
 
 
 class PulseTests(unittest.TestCase):
@@ -43,7 +41,8 @@ class PulseTests(unittest.TestCase):
         self.default = (output(1), output(2))
 
     def tick(self, now, topology=PAIR, state="default"):
-        self.live.return_value = topology
+        self.live.return_value = (None if topology is None else
+                                  pulse.DrmSnapshot(topology, set(PAIR.values()) - set(topology.values())))
         self.kde.return_value = self.default if state == "default" else state
         self.time.return_value = now
         self.rec.tick()
@@ -84,6 +83,15 @@ class PulseTests(unittest.TestCase):
         self.tick(1)
         self.tick(5, {LEFT: "DP-3", "c"*64: "DP-4"})
         self.reconnect()
+        self.request.assert_not_called()
+
+    def test_missing_connector_without_explicit_disconnected_status_never_arms(self):
+        self.tick(1)
+        self.live.return_value = pulse.DrmSnapshot({LEFT: PAIR[LEFT]}, set())
+        self.time.return_value = 3
+        self.rec.tick()
+        self.tick(4)
+        self.tick(5)
         self.request.assert_not_called()
 
     def test_disabled_config_is_inert(self):
