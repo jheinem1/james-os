@@ -18,7 +18,7 @@ gpgkey=https://pkgs.tailscale.com/stable/fedora/repo.gpg
 REPO
 
 # The Discord two-pass encoder needs libx264. Keep Fedora's FFmpeg CLI
-# and add only the RPM Fusion codec library and its dependencies.
+# and limit RPM Fusion Free to the codecs and companion Mesa VA drivers.
 curl -fsSL 'https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020' \
   -o /tmp/james-os-rpmfusion-free.key
 fingerprint=$(gpg --batch --show-keys --with-colons /tmp/james-os-rpmfusion-free.key | awk -F: '$1 == "fpr" { print $10; exit }')
@@ -27,21 +27,56 @@ cat > /etc/yum.repos.d/james-os-rpmfusion-free.repo <<'REPO'
 [james-os-rpmfusion-free]
 name=RPM Fusion Free for JamesOS
 baseurl=https://download1.rpmfusion.org/free/fedora/releases/$releasever/Everything/$basearch/os/
-includepkgs=libavcodec-freeworld,vvenc-libs,x264-libs,x265-libs
+includepkgs=libavcodec-freeworld,mesa-va-drivers-freeworld,vvenc-libs,x264-libs,x265-libs
 gpgcheck=1
 gpgkey=file:///tmp/james-os-rpmfusion-free.key
 [james-os-rpmfusion-free-updates]
 name=RPM Fusion Free Updates for JamesOS
 baseurl=https://download1.rpmfusion.org/free/fedora/updates/$releasever/$basearch/
-includepkgs=libavcodec-freeworld,vvenc-libs,x264-libs,x265-libs
+includepkgs=libavcodec-freeworld,mesa-va-drivers-freeworld,vvenc-libs,x264-libs,x265-libs
 gpgcheck=1
 gpgkey=file:///tmp/james-os-rpmfusion-free.key
 REPO
 
 dnf5 -y --enable-repo=rpmfusion-nonfree-steam --setopt=install_weak_deps=False \
   install "${packages[@]}" libavcodec-freeworld
+
+# Resolve Fedora's graphics stack first. Freeworld tracks the upstream Mesa
+# version, but its RPM release can differ. Never let it select Fedora Mesa.
+mesa=$(rpm -q --qf '%{VERSION}' mesa-dri-drivers.x86_64)
+drivers=("mesa-va-drivers-freeworld-$mesa-*.x86_64" "mesa-va-drivers-freeworld-$mesa-*.i686")
+if [[ $mesa == 26.2.8 ]]; then
+  # RPM Fusion rotated to 26.3.2 ahead of Fedora 45. Use the retained
+  # signed pair only for this version. Remove when the base moves past it.
+  mirror=https://ftp.fi.muni.cz/pub/linux/rpmfusion/free/fedora/updates/45/x86_64/m
+  drivers=()
+  for arch in x86_64 i686; do
+    file=mesa-va-drivers-freeworld-26.2.8-1.fc45.$arch.rpm
+    curl -fsSL --retry 3 "$mirror/$file" -o "/tmp/$file"
+    drivers+=("/tmp/$file")
+  done
+  sha256sum -c <<'SHA256'
+bd6b76aacd86d4722c1e7c965a813631b885890f8b3fb8584a674d3fdfcb76d7  /tmp/mesa-va-drivers-freeworld-26.2.8-1.fc45.x86_64.rpm
+5ae5fc530bb619bac5877e158d6cc1e873c44e9e3b09a98223ef43c86ca609e5  /tmp/mesa-va-drivers-freeworld-26.2.8-1.fc45.i686.rpm
+SHA256
+fi
+dnf5 -y --setopt=localpkg_gpgcheck=True --setopt=install_weak_deps=False install "${drivers[@]}"
 rm -f /etc/yum.repos.d/james-os-{tailscale,rpmfusion-free}.repo /tmp/james-os-rpmfusion-free.key
 systemctl disable tailscaled.service
+
+# pressure-vessel rebuilds its own VA search path and otherwise imports
+# Fedora's codec-limited driver even when host libva prefers Freeworld.
+test "$(readlink -f /usr/bin/steam)" = /usr/lib/steam/bin_steam.sh
+test -x /usr/lib/steam/bin_steam.sh
+rm /usr/bin/steam
+cat > /usr/bin/steam <<'EOF'
+#!/bin/sh
+if [ -z "${LIBVA_DRIVERS_PATH+x}" ]; then
+  export LIBVA_DRIVERS_PATH=/usr/lib64/dri-nonfree:/usr/lib/dri-nonfree:/usr/lib64/dri-freeworld:/usr/lib/dri-freeworld:/usr/lib64/dri:/usr/lib/dri
+fi
+exec /usr/lib/steam/bin_steam.sh "$@"
+EOF
+chmod 0755 /usr/bin/steam
 
 # Keep the stock display stack and primary device rules. The Fedora kernel
 # ships NTSYNC as a module. Load it at boot for Proton on this image.

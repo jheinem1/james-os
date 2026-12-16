@@ -2,12 +2,31 @@
 set -euo pipefail
 
 dnf5 check
-for package in kernel-core mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers gamescope; do
+for package in kernel-core mesa-filesystem mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers gamescope; do
   [[ $(rpm -q --queryformat '%{VENDOR}' "$package.x86_64") == 'Fedora Project' ]]
 done
-for package in mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers vulkan-loader; do
+for package in mesa-filesystem mesa-va-drivers-freeworld mesa-dri-drivers mesa-libEGL mesa-libGL mesa-libgbm mesa-vulkan-drivers vulkan-loader; do
   [[ $(rpm -q --queryformat '%{EVR}' "$package.x86_64") == "$(rpm -q --queryformat '%{EVR}' "$package.i686")" ]]
 done
+
+# No GPU in the builder. Check the signed VA modules and both Fedora
+# stacks here. H.264 High decode still needs a booted hardware test.
+for arch in x86_64 i686; do
+  lib=lib64
+  if [[ $arch == i686 ]]; then lib=lib; fi
+  module=/usr/$lib/dri-freeworld/radeonsi_drv_video.so
+  package=mesa-va-drivers-freeworld.$arch
+  mesa=$(rpm -q --qf '%{VERSION}' "mesa-dri-drivers.$arch")
+  [[ $(rpm -q --qf '%{VERSION}' "$package") == "$mesa" ]]
+  [[ $(rpm -q --qf '%{VENDOR}' "$package") == 'RPM Fusion' ]]
+  [[ $(rpm -q --qf '%{RSAHEADER:pgpsig}' "$package") == *e06f8ecdd651ff2e ]]
+  [[ $(rpm -qf --qf '%{NAME}.%{ARCH}' "$module") == "$package" ]]
+  test -s "$module"
+  ldd -r "$module" > "/tmp/va-$arch.ldd"
+  if grep -E 'not found|undefined symbol' "/tmp/va-$arch.ldd"; then exit 1; fi
+done
+test -x /usr/lib/steam/bin_steam.sh
+sh -n /usr/bin/steam
 
 readlink /etc/systemd/system/display-manager.service | grep -q '/plasmalogin.service$'
 rpm -q kate akonadi-server akonadi-server-mysql xdg-desktop-portal-kde xorg-x11-server-Xwayland xwaylandvideobridge
