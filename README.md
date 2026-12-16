@@ -56,17 +56,30 @@ changing that override. This fix preserves browser permission enforcement.
 ## KVM display recovery
 
 The image starts `kvm-display-recover.service` with the KDE graphical session.
-It observes reconnects and lets KDE restore the layout. It does not enable or
-disable displays or change mode, position, color, priority, or focus. A display
+By default it observes reconnects and lets KDE restore the layout without
+changing any display settings. A display
 deliberately disabled just before unplugging is indistinguishable from one KDE
 failed to restore, so the service only logs the outcome. If KDE does not
 restore the display, re-enable it deliberately in System Settings.
 
 Poll and settle timing defaults are in `/etc/kvm-display-recover.env`;
 per-user timing overrides can go in `~/.config/kvm-display-recover.env`.
-Older target, connector, mode, position, and scale overrides are no longer
-used. An existing per-user systemd override pointing to an older private
-script must be retired separately to use the image's implementation.
+An optional mode reset is available for extended two-monitor layouts where the
+right SDR monitor is already set to 3840×2160 at 160 Hz, but can stay black
+after a KVM switch. Set both `KVM_DISPLAY_LEFT_EDID_SHA256` and
+`KVM_DISPLAY_RIGHT_EDID_SHA256` in the per-user environment file to the
+SHA-256 hashes of the physical displays' connected `/sys/class/drm/*/edid`
+files (not connector names). The service then briefly selects the right
+monitor's preferred 4K/60 Hz timing and restores 160 Hz after verifying the
+same enabled layout, monitor identities, and modes. It never enables a
+disabled output or changes position, color, priority, or focus. The last
+verified layout is retained through brief unreadable EDIDs or incomplete
+display snapshots, not across a confirmed profile change. If verification
+fails, the recovery is skipped.
+
+Older per-user systemd overrides pointing to a private executable must be
+removed to use the image's implementation; the per-user environment file
+only supplies settings and does not replace the executable.
 
 Older setups may still have `kvm-focus-daemon.service` enabled in their home
 directory. Both watchers reset the same display, so running them together can
