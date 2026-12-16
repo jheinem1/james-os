@@ -31,7 +31,7 @@ def output(index, *, enabled=True, refresh="high"):
 class PulseTests(unittest.TestCase):
     def setUp(self):
         root = self.enterContext(TemporaryDirectory())
-        self.rec = pulse.Recovery(Path(root), [LEFT, RIGHT], Path(root) / "pending",
+        self.rec = pulse.Recovery(Path(root), [LEFT, RIGHT],
                                   settle=0.8, settle_attempts=12)
         self.live = self.enterContext(patch.object(pulse, "drm_outputs"))
         self.kde = self.enterContext(patch.object(pulse, "read_pair"))
@@ -84,6 +84,20 @@ class PulseTests(unittest.TestCase):
         self.tick(5, {LEFT: "DP-3", "c"*64: "DP-4"})
         self.reconnect()
         self.request.assert_not_called()
+
+    def test_both_outputs_missing_do_not_arm_or_continue_a_pulse(self):
+        for first_right_only in (False, True):
+            with self.subTest(first_right_only=first_right_only):
+                self.rec = pulse.Recovery(self.rec.root, [LEFT, RIGHT], settle=0.8, settle_attempts=12)
+                with patch.object(self.rec, "start_pulse") as request:
+                    self.tick(1)
+                    if first_right_only:
+                        self.tick(3, {LEFT: "DP-3"})
+                    self.tick(4, {})
+                    self.tick(5, {LEFT: "DP-3"})
+                    self.tick(6)
+                    self.tick(7)
+                    request.assert_not_called()
 
     def test_missing_connector_without_explicit_disconnected_status_never_arms(self):
         self.tick(1)

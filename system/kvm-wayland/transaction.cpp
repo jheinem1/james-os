@@ -9,13 +9,21 @@
 #include <QRegularExpression>
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
 #include <cstdio>
+#include <functional>
 #include <map>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <string_view>
-#include <tuple>
 #include <vector>
+#include <poll.h>
+#include <sys/prctl.h>
+#include <unistd.h>
 #include <wayland-client.h>
 
 #include "dpms.h"
@@ -30,10 +38,8 @@ void require(bool condition, const char *reason)
     }
 }
 
-class ApplyRejected : public std::runtime_error {
-public:
-    ApplyRejected() : std::runtime_error("KWin did not acknowledge the mode change: explicitly rejected") {}
-};
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
 
 QByteArray readFile(const QString &path)
 {
@@ -125,6 +131,7 @@ struct Output {
     QByteArray edid;
     bool done = false;
     bool removed = false;
+    std::function<void(const Output &)> observed;
 
     void event(std::string_view field, wl_argument *args)
     {
@@ -149,8 +156,14 @@ struct Output {
             current = reinterpret_cast<kde_output_device_mode_v2 *>(args[0].o);
         } else if (field == "removed") {
             removed = true;
+            if (observed) {
+                observed(*this);
+            }
         } else if (field == "done") {
             done = true;
+            if (observed) {
+                observed(*this);
+            }
             return;
         } else {
             return; // Volatile metadata does not participate in the guard.
@@ -206,25 +219,41 @@ const std::map<std::string_view, const char *> Output::strings = {
     {"hdr_icc_profile_path", "hdrIccProfilePath"},
 };
 
-struct Power {
+struct OutputName {
     QString name;
-    uint32_t mode = 0;
-    bool supported = false;
-    bool done = false;
-    bool reportedMode = false;
 
     void event(std::string_view field, wl_argument *args)
     {
         if (field == "name") {
             name = QString::fromUtf8(args[0].s);
-        } else if (field == "mode") {
+        }
+    }
+};
+
+struct Power {
+    OutputName output;
+    uint32_t mode = 0;
+    bool supported = false;
+    bool done = false;
+    bool reportedMode = false;
+    std::function<void()> observed;
+
+    bool on() const { return done && reportedMode && supported && mode == 0; }
+
+    void event(std::string_view field, wl_argument *args)
+    {
+        if (field == "mode") {
             mode = args[0].u;
             reportedMode = true;
             done = false;
         } else if (field == "supported") {
             supported = args[0].u == 1;
+            done = false;
         } else if (field == "done") {
             done = true;
+            if (observed) {
+                observed();
+            }
         }
     }
 };
@@ -236,7 +265,7 @@ struct Global {
 
 class Connection {
 public:
-    explicit Connection(bool forApply)
+    explicit Connection(bool forPulse)
         : display(wl_display_connect(nullptr), wl_display_disconnect)
     {
         require(bool(display), "cannot connect to the Wayland session socket");
@@ -246,18 +275,14 @@ public:
 
         auto *devices = bind<kde_output_device_registry_v2>(kde_output_device_registry_v2_interface, 22);
         listen(devices, this);
-        if (forApply) {
-            auto *management = bind<kde_output_management_v2>(kde_output_management_v2_interface, 1);
-            // KWin invalidates a configuration if its backend adds or removes
-            // outputs after creation. Start it before collecting the profile.
-            config = kde_output_management_v2_create_configuration(management);
-            listen(config, this);
+        if (forPulse) {
+            management = bind<kde_output_management_v2>(kde_output_management_v2_interface, 1);
             auto *dpms = bind<org_kde_kwin_dpms_manager>(org_kde_kwin_dpms_manager_interface, 1);
             for (const auto &global : globals[wl_output_interface.name]) {
                 require(global.version >= 4, "Wayland DPMS output names are unavailable");
                 auto *output = static_cast<wl_output *>(wl_registry_bind(registry, global.name, &wl_output_interface, 4));
                 auto state = std::make_unique<Power>();
-                listen(output, state.get());
+                listen(output, &state->output);
                 listen(org_kde_kwin_dpms_manager_get(dpms, output), state.get());
                 power.push_back(std::move(state));
             }
@@ -289,7 +314,7 @@ public:
 
     struct Pair {
         QJsonArray snapshots;
-        Output *right = nullptr;
+        std::array<Output *, 2> devices;
     };
 
     Pair pair(const QStringList &ids, const QJsonObject &connectors) const
@@ -315,85 +340,195 @@ public:
                     "Wayland and DRM do not agree on exact EDIDs and connectors");
             ordered.append(view);
         }
-        return {ordered, physical.at(ids[1])};
+        return {ordered, {physical.at(ids[0]), physical.at(ids[1])}};
     }
 
-    void apply(const QStringList &ids, const QJsonObject &request, bool &dispatched)
+    void pulse(const QStringList &ids, const QJsonObject &request, bool &dispatched)
     {
-        const auto connectors = request.value("connectors").toObject();
-        const auto settings = request.value("settings").toArray();
+        connectors = request.value("connectors").toObject();
+        settings = request.value("settings").toArray();
         const auto current = request.value("current").toArray();
-        const auto target = request.value("target").toArray();
+        const auto low = request.value("target").toArray();
         const QJsonArray high{3840, 2160, 160000};
-        const auto lowTiming = [](const QJsonArray &timing) {
-            return timing.size() == 3 && timing[0] == 3840 && timing[1] == 2160
-                && timing[2].toInt() >= 59990 && timing[2].toInt() <= 60010;
-        };
-        require(settings.size() == 2 && current.size() == 2
-                && ((current[1] == high && lowTiming(target))
-                    || (lowTiming(current[1].toArray()) && target == high)),
-                "requested transition is outside the opt-in timings");
+        require(settings.size() == 2 && current.size() == 2 && current[1] == high
+                && low.size() == 3 && low[0] == 3840 && low[1] == 2160
+                && low[2].toInt() >= 59990 && low[2].toInt() <= 60010,
+                "requested pulse is outside the opt-in timings");
 
-        auto guard = [&]() {
-            const auto live = pair(ids, connectors);
-            for (int index = 0; index < 2; ++index) {
-                const auto view = live.snapshots[index].toObject();
-                require(view.value("settings") == settings[index] && view.value("current") == current[index]
-                        && view.value("settings").toObject().value("enabled") == 1,
-                        "Wayland current timings or settings changed");
-            }
-            const auto right = settings[1].toObject();
-            require(right.value("hdr") == 0, "right output must be SDR");
-            require(power.size() == 2, "Wayland DPMS does not report the exact output pair");
-            QStringList powered;
-            for (const auto &state : power) {
-                if (state->done && state->reportedMode && state->supported && state->mode == 0) {
-                    powered.append(state->name);
-                }
-            }
-            QStringList expectedNames{connectors.value(ids[0]).toString(), connectors.value(ids[1]).toString()};
-            powered.sort();
-            expectedNames.sort();
-            require(powered == expectedNames, "both exact Wayland outputs must report DPMS on");
-            require(drmOutputs() == connectors, "DRM topology changed before apply");
-            const auto source = live.right->uniqueMode(current[1].toArray());
-            require(source == live.right->current, "right Wayland current mode changed");
-            return std::tuple(live.right, source, live.right->uniqueMode(target));
-        };
-
-        const auto [output, source, mode] = guard();
-        topologyChanged = false;
-        sync();
-        require(!topologyChanged && guard() == std::tuple(output, source, mode),
-                "Wayland output or mode objects changed before apply");
-        dispatched = true;
-        // These objects come from the same connection and enumeration.
-        // Issue one atomic KWin configuration with exactly one mode request.
-        kde_output_configuration_v2_mode(config, output->proxy, mode);
-        kde_output_configuration_v2_apply(config);
-        sync();
-        if (rejected && !acknowledged) {
-            // Only reissue a retry for a definite rejection whose readback
-            // still matches the same devices, modes, settings and power.
-            sync();
-            require(!topologyChanged && guard() == std::tuple(output, source, mode),
-                    "output state changed after KWin rejected the mode change");
-            throw ApplyRejected();
-        }
-        require(acknowledged && !rejected, "KWin did not acknowledge the mode change");
-        sync();
-        const auto readback = pair(ids, connectors);
-        require(!topologyChanged && readback.right == output && drmOutputs() == connectors,
-                "output identity changed before the mode change could be confirmed");
+        const auto initial = pair(ids, connectors);
+        devices = initial.devices;
         for (int index = 0; index < 2; ++index) {
-            const auto view = readback.snapshots[index].toObject();
-            require(view.value("settings") == settings[index]
-                    && view.value("current") == (index == 1 ? QJsonValue(target) : current[0]),
-                    "mode change acknowledged without matching output readback");
+            const auto view = initial.snapshots[index].toObject();
+            require(view.value("settings") == settings[index] && view.value("current") == current[index]
+                    && view.value("settings").toObject().value("enabled") == 1,
+                    "Wayland current timings or settings changed");
         }
+        require(settings[1].toObject().value("hdr") == 0, "right output must be SDR");
+
+        initialNames = {devices[0]->name, devices[1]->name};
+        initialEdids = {devices[0]->edid, devices[1]->edid};
+        leftTiming = current[0].toArray();
+        highTiming = high;
+        lowTiming = low;
+        leftMode = devices[0]->uniqueMode(leftTiming);
+        highMode = devices[1]->uniqueMode(highTiming);
+        lowMode = devices[1]->uniqueMode(lowTiming);
+        rightMode = highMode;
+        require(devices[0]->current == leftMode && devices[1]->current == rightMode,
+                "selected Wayland objects changed");
+        require(power.size() == 2, "Wayland DPMS does not report the exact output pair");
+        for (const auto &state : power) {
+            auto *powerState = state.get();
+            state->observed = [this, powerState]() {
+                if (!powerState->on()) {
+                    revoke("an output stopped reporting DPMS on during the pulse");
+                }
+            };
+        }
+        for (int index = 0; index < 2; ++index) {
+            devices[index]->observed = [this, index](const Output &output) { observe(index, output); };
+        }
+        topologyChanged = false;
+        require(applyMode(lowMode, dispatched), "KWin did not acknowledge the 60 Hz mode change: explicitly rejected");
+        fprintf(stderr, "confirmed the 60 Hz pulse on %s\n", qPrintable(initialNames[1]));
+
+        waitUntil(Clock::now() + 1600ms, []() { return false; });
+        for (int attempt = 1; attempt <= 3; ++attempt) {
+            const auto started = Clock::now();
+            if (applyMode(highMode, dispatched)) {
+                fprintf(stderr, "confirmed the 4K/160 Hz restore on %s\n", qPrintable(initialNames[1]));
+                return;
+            }
+            fprintf(stderr, "KWin explicitly rejected the 160 Hz restore (attempt %d)\n", attempt);
+            if (attempt < 3) {
+                waitUntil(started + 8s, []() { return false; });
+            }
+        }
+        throw std::runtime_error("restore requests exhausted; use Display Configuration for the desired mode");
     }
 
 private:
+    void revoke(const char *reason)
+    {
+        if (failure.empty()) {
+            failure = reason;
+        }
+    }
+
+    void observe(int index, const Output &output)
+    {
+        try {
+            const auto view = output.snapshot();
+            if (output.name != initialNames[index] || output.edid != initialEdids[index]
+                || view.value("settings") != settings[index]) {
+                revoke("an output identity or display setting changed during the pulse");
+                return;
+            }
+            if (index == 0) {
+                if (output.current != leftMode || output.uniqueMode(leftTiming) != leftMode) {
+                    revoke("left output mode changed during the pulse");
+                }
+                return;
+            }
+            if (output.uniqueMode(highTiming) != highMode || output.uniqueMode(lowTiming) != lowMode) {
+                revoke("right output mode objects changed during the pulse");
+            } else if (output.current != rightMode) {
+                if (output.current == requestedMode) {
+                    rightMode = requestedMode;
+                    requestedMode = nullptr;
+                } else {
+                    revoke("right output selected a different mode during the pulse");
+                }
+            }
+        } catch (const std::exception &error) {
+            revoke(error.what());
+        }
+    }
+
+    void checkContinuity() const
+    {
+        require(failure.empty(), failure.c_str());
+        require(!topologyChanged && drmOutputs() == connectors,
+                "DRM or Wayland topology changed during the pulse");
+    }
+
+    void checkReady() const
+    {
+        checkContinuity();
+        QStringList powered;
+        for (const auto &state : power) {
+            if (state->on()) {
+                powered.append(state->output.name);
+            }
+        }
+        QStringList expectedNames{initialNames[0], initialNames[1]};
+        powered.sort();
+        expectedNames.sort();
+        require(powered == expectedNames, "both exact Wayland outputs must report DPMS on");
+        for (const auto *device : devices) {
+            (void)device->snapshot();
+        }
+        require(devices[0]->current == leftMode && devices[0]->uniqueMode(leftTiming) == leftMode
+                && devices[1]->current == rightMode && devices[1]->uniqueMode(highTiming) == highMode
+                && devices[1]->uniqueMode(lowTiming) == lowMode,
+                "Wayland output or mode objects changed before apply");
+    }
+
+    template <typename Complete>
+    void waitUntil(Clock::time_point deadline, Complete complete)
+    {
+        for (;;) {
+            require(wl_display_dispatch_pending(display.get()) >= 0, "Wayland event dispatch failed");
+            checkContinuity();
+            const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+            if (complete() || remaining <= 0ms) {
+                return;
+            }
+            pollfd fd{wl_display_get_fd(display.get()), POLLIN, 0};
+            const int result = poll(&fd, 1, int(std::min(remaining, 100ms).count()));
+            if (result < 0 && errno == EINTR) {
+                continue;
+            }
+            require(result >= 0 && !(fd.revents & (POLLERR | POLLHUP | POLLNVAL)),
+                    "lost the live Wayland observation");
+            if (result > 0) {
+                require(wl_display_dispatch(display.get()) >= 0, "Wayland event dispatch failed");
+            }
+        }
+    }
+
+    bool applyMode(kde_output_device_mode_v2 *target, bool &dispatched)
+    {
+        acknowledged = rejected = false;
+        // KWin invalidates this configuration when the backend adds or removes
+        // an output. Keep the same observed objects across every attempt.
+        auto *config = kde_output_management_v2_create_configuration(management);
+        listen(config, this);
+        sync();
+        checkReady();
+
+        requestedMode = target;
+        dispatched = true;
+        kde_output_configuration_v2_mode(config, devices[1]->proxy, target);
+        kde_output_configuration_v2_apply(config);
+        sync();
+        checkContinuity();
+        if (rejected && !acknowledged) {
+            sync();
+            checkReady();
+            require(requestedMode == target, "output changed despite reported mode rejection");
+            requestedMode = nullptr;
+        } else {
+            require(acknowledged && !rejected, "KWin did not acknowledge the mode change");
+            // KWin may deliver the completed output group after the reply.
+            waitUntil(Clock::now() + 250ms, [this]() { return requestedMode == nullptr; });
+            require(!requestedMode, "KWin acknowledged the mode change without matching output readback");
+            checkReady();
+        }
+        kde_output_configuration_v2_destroy(config);
+        return acknowledged;
+    }
+
     template <typename Proxy>
     Proxy *bind(const wl_interface &type, uint32_t version)
     {
@@ -410,10 +545,18 @@ private:
 
     std::unique_ptr<wl_display, decltype(&wl_display_disconnect)> display;
     wl_registry *registry = nullptr;
-    kde_output_configuration_v2 *config = nullptr;
+    kde_output_management_v2 *management = nullptr;
     std::map<std::string, std::vector<Global>> globals;
     std::vector<std::unique_ptr<Output>> outputs;
     std::vector<std::unique_ptr<Power>> power;
+    QJsonObject connectors;
+    QJsonArray settings, leftTiming, highTiming, lowTiming;
+    std::array<Output *, 2> devices{};
+    std::array<QString, 2> initialNames;
+    std::array<QByteArray, 2> initialEdids;
+    kde_output_device_mode_v2 *leftMode = nullptr, *highMode = nullptr, *lowMode = nullptr;
+    kde_output_device_mode_v2 *rightMode = nullptr, *requestedMode = nullptr;
+    std::string failure;
     bool topologyChanged = false;
     bool acknowledged = false;
     bool rejected = false;
@@ -423,11 +566,11 @@ private:
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    const bool pulse = argc == 2 && std::string_view(argv[1]) == "pulse";
     bool dispatched = false;
     try {
-        require(argc == 2 && (std::string_view(argv[1]) == "read" || std::string_view(argv[1]) == "apply"),
-                "expected read or apply");
-        const bool apply = std::string_view(argv[1]) == "apply";
+        require(pulse || (argc == 2 && std::string_view(argv[1]) == "read"),
+                "expected read or pulse");
         qunsetenv("WAYLAND_SOCKET");
         require(!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
                 && QDir::isAbsolutePath(qEnvironmentVariable("XDG_RUNTIME_DIR")),
@@ -442,9 +585,16 @@ int main(int argc, char **argv)
         require(ids[0] != ids[1] && hash.match(ids[0]).hasMatch() && hash.match(ids[1]).hasMatch()
                 && connectors.size() == 2 && connectors.contains(ids[0]) && connectors.contains(ids[1])
                 && drmOutputs() == connectors, "DRM does not report the exact opt-in pair");
-        Connection connection(apply);
-        if (apply) {
-            connection.apply(ids, request, dispatched);
+        if (pulse) {
+            // If the service stops, even an independently signaled parent
+            // cannot leave the worker free to restore without its supervision.
+            const auto parent = request.value("parent").toInt();
+            require(parent > 1 && prctl(PR_SET_PDEATHSIG, SIGKILL) == 0 && getppid() == parent,
+                    "pulse supervisor is unavailable");
+        }
+        Connection connection(pulse);
+        if (pulse) {
+            connection.pulse(ids, request, dispatched);
             puts("true");
         } else {
             const auto pair = connection.pair(ids, connectors);
@@ -452,11 +602,13 @@ int main(int argc, char **argv)
             fputs(QJsonDocument(pair.snapshots).toJson(QJsonDocument::Compact).constData(), stdout);
         }
         return 0;
-    } catch (const ApplyRejected &error) {
-        fprintf(stderr, "%s\n", error.what());
-        return 4;
     } catch (const std::exception &error) {
-        fprintf(stderr, "%s\n", error.what());
+        if (pulse) {
+            const QJsonObject result{{"error", QString::fromUtf8(error.what())}};
+            fputs(QJsonDocument(result).toJson(QJsonDocument::Compact).constData(), stdout);
+        } else {
+            fprintf(stderr, "%s\n", error.what());
+        }
         return dispatched ? 3 : 2;
     }
 }

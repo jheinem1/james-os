@@ -19,6 +19,7 @@ struct screen {
 /* The Python fixture writes the bytes represented by these strings to fake sysfs. */
 static struct screen screens[2];
 static int binding_count;
+static struct wl_event_source *mode_timer;
 
 struct mode {
     struct wl_resource *resource;
@@ -29,10 +30,13 @@ struct device {
     struct wl_resource *resource;
     struct screen *screen;
     struct mode modes[4];
+    int selected;
+    int ticks_until_done;
 };
 struct enumeration {
     struct wl_client *client;
     struct device devices[2];
+    struct wl_listener destroy;
     struct enumeration *next;
 };
 static struct enumeration *enumerations;
@@ -125,6 +129,7 @@ static void announce_device(struct wl_resource *registry, struct device *device,
     struct wl_resource *current = NULL;
     const bool temporary_modes = screen->index && scenario("120-without-160");
     const int selected = temporary_modes ? 120000 : (screen->index ? right_rate() : 160000);
+    device->selected = selected;
     if (temporary_modes) {
         event("sample-without-160", screen->name, selected);
     }
@@ -153,6 +158,69 @@ static void announce_device(struct wl_resource *registry, struct device *device,
     kde_output_device_v2_send_done(resource);
 }
 
+static void send_selection(struct device *device, int rate)
+{
+    for (int index = 0; index < 4; ++index) {
+        const struct mode *mode = &device->modes[index];
+        if (mode->resource && !mode->removed && mode->rate == rate) {
+            kde_output_device_v2_send_current_mode(device->resource, mode->resource);
+            kde_output_device_v2_send_done(device->resource);
+            device->selected = rate;
+            return;
+        }
+    }
+}
+
+static void change_away_and_back(struct device *right)
+{
+    send_selection(right, 120000);
+    event("user", right->screen->name, 120000);
+    send_selection(right, 59997);
+    event("user", right->screen->name, 59997);
+}
+
+static int observe_fixture_changes(void *data)
+{
+    (void)data;
+    const int rate = right_rate();
+    const bool temporary_modes = scenario("120-without-160");
+    const bool swing = scenario("dwell-swing") && rate == 59997;
+    for (struct enumeration *view = enumerations; view; view = view->next) {
+        struct device *right = &view->devices[1];
+        if (right->ticks_until_done > 0 && --right->ticks_until_done == 0) {
+            kde_output_device_v2_send_done(right->resource);
+            event("readback", right->screen->name, right->selected);
+        }
+        if (swing && right->selected == 59997) {
+            change_away_and_back(right);
+        } else if (temporary_modes && right->selected != 120000) {
+            if (!right->modes[0].removed && right->modes[0].resource) {
+                kde_output_device_mode_v2_send_removed(right->modes[0].resource);
+                right->modes[0].removed = true;
+            }
+            send_selection(right, 120000);
+            event("sample-without-160", right->screen->name, 120000);
+        } else if (!temporary_modes && right->selected != rate) {
+            send_selection(right, rate);
+            event("user", right->screen->name, rate);
+        }
+    }
+    wl_event_source_timer_update(mode_timer, 20);
+    return 0;
+}
+
+static void free_enumeration(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    struct enumeration *view = wl_container_of(listener, view, destroy);
+    struct enumeration **previous = &enumerations;
+    while (*previous != view) {
+        previous = &(*previous)->next;
+    }
+    *previous = view->next;
+    free(view);
+}
+
 static void bind_devices(struct wl_client *client, void *data, uint32_t version, uint32_t id)
 {
     (void)data;
@@ -162,6 +230,8 @@ static void bind_devices(struct wl_client *client, void *data, uint32_t version,
     view->client = client;
     view->next = enumerations;
     enumerations = view;
+    view->destroy.notify = free_enumeration;
+    wl_client_add_destroy_listener(client, &view->destroy);
     const bool reverse = ++binding_count % 2;
     event("enumerated", reverse ? "right-first" : "left-first", binding_count);
     for (int index = 0; index < 2; ++index) {
@@ -187,11 +257,14 @@ static void get_dpms(struct wl_client *client, struct wl_resource *manager, uint
                      struct wl_resource *output)
 {
     (void)manager;
-    (void)output;
     struct wl_resource *resource = wl_resource_create(client, &org_kde_kwin_dpms_interface, 1, id);
     wl_resource_set_implementation(resource, &dpms_requests, NULL, NULL);
     org_kde_kwin_dpms_send_supported(resource, 1);
-    org_kde_kwin_dpms_send_mode(resource, scenario("dpms-off") ? 3 : 0);
+    const bool mode_conflict = scenario("dpms-off-with-output-mode");
+    org_kde_kwin_dpms_send_mode(resource, (scenario("dpms-off") || mode_conflict) ? 3 : 0);
+    if (mode_conflict) {
+        wl_output_send_mode(output, 0, 3840, 2160, 160000);
+    }
     org_kde_kwin_dpms_send_done(resource);
 }
 
@@ -214,7 +287,7 @@ static void set_mode(struct wl_client *client, struct wl_resource *config,
     event("mode", change->device->screen->name, change->mode->rate);
     change->invalid = scenario("invalidate-at-apply") || change->device->screen->index != 1
         || change->mode->removed;
-    if (change->mode->rate == 160000 && scenario("reject-restore")) {
+    if (change->mode->rate == 160000 && (scenario("reject-restore") || scenario("rejection-swing"))) {
         change->invalid = true;
     }
     if (change->mode->rate != 160000 && scenario("reject")) {
@@ -231,7 +304,15 @@ static void apply_config(struct wl_client *client, struct wl_resource *resource)
 {
     const struct transaction *change = wl_resource_get_user_data(resource);
     if (!change->mode || change->invalid) {
-        kde_output_configuration_v2_send_failed(resource);
+        if (change->mode && change->mode->rate == 160000 && scenario("rejection-swing")) {
+            send_selection(change->device, 120000);
+            event("user", change->device->screen->name, 120000);
+            kde_output_configuration_v2_send_failed(resource);
+            send_selection(change->device, 59997);
+            event("user", change->device->screen->name, 59997);
+        } else {
+            kde_output_configuration_v2_send_failed(resource);
+        }
         return;
     }
     if (scenario("ack-without-readback")) {
@@ -239,9 +320,15 @@ static void apply_config(struct wl_client *client, struct wl_resource *resource)
         return;
     }
     save_rate(change->mode->rate);
+    change->device->selected = change->mode->rate;
     kde_output_device_v2_send_current_mode(change->device->resource, change->mode->resource);
-    kde_output_device_v2_send_done(change->device->resource);
-    kde_output_configuration_v2_send_applied(resource);
+    if (scenario("delayed-done")) {
+        change->device->ticks_until_done = 3;
+        kde_output_configuration_v2_send_applied(resource);
+    } else {
+        kde_output_device_v2_send_done(change->device->resource);
+        kde_output_configuration_v2_send_applied(resource);
+    }
     if (change->mode->rate == 160000 && scenario("pause-after-restore")) {
         // Deliver the apply response but hold the roundtrip completion until
         // the test has killed the service including its native worker.
@@ -288,6 +375,8 @@ static void create_config(struct wl_client *client, struct wl_resource *manager,
         kde_output_device_v2_send_edid(right->resource, screens[0].edid);
     } else if (scenario("moved-layout")) {
         kde_output_device_v2_send_geometry(right->resource, 2048, 0, 596, 335, 0, "JamesOS", "Fixture", 0);
+    } else if (scenario("guard-swing") && right->selected == 59997) {
+        change_away_and_back(right);
     }
     kde_output_device_v2_send_done(right->resource);
 }
@@ -321,6 +410,8 @@ int main(int argc, char **argv)
     for (int index = 0; index < 2; ++index) {
         wl_global_create(display, &wl_output_interface, 4, &screens[index], bind_output);
     }
+    mode_timer = wl_event_loop_add_timer(wl_display_get_event_loop(display), observe_fixture_changes, NULL);
+    wl_event_source_timer_update(mode_timer, 20);
     wl_display_run(display);
     wl_display_destroy(display);
     return 0;

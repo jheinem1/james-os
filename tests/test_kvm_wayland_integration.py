@@ -101,8 +101,10 @@ class PackagedWaylandTests(unittest.TestCase):
         return [line for line in self.events() if line.startswith(("mode ", "applied "))]
 
     def start(self):
+        count = sum(line.startswith("enumerated ") for line in self.events())
         self.ctl("start", UNIT)
-        self.wait(lambda: any(line.startswith("enumerated ") for line in self.events()), "baseline read")
+        self.wait(lambda: sum(line.startswith("enumerated ") for line in self.events()) > count,
+                  "baseline read")
         time.sleep(0.15)
 
     def reconnect(self):
@@ -112,27 +114,45 @@ class PackagedWaylandTests(unittest.TestCase):
 
     def kill_and_restart(self):
         before = self.ctl("show", UNIT, "-p", "MainPID", "--value")
-        self.ctl("kill", "--signal=SIGKILL", UNIT)
+        self.ctl("kill", "--kill-whom=main", "--signal=SIGKILL", UNIT)
         self.wait(lambda: self.ctl("show", UNIT, "-p", "MainPID", "--value") not in ("0", before),
                   "systemd automatic restart")
 
-    def assert_no_restore_of_manual_mode(self, expected):
+    def assert_no_restore_of_manual_mode(self, expected, *, leftover=None):
         self.write(self.root / "right-rate", 59997)
         self.ctl("restart", UNIT)
         time.sleep(2)
         self.assertEqual(self.mutations(), expected)
         self.assertEqual((self.root / "right-rate").read_text().strip(), "59997")
-        self.assertFalse(self.pending.exists())
+        if leftover is None:
+            self.assertFalse(self.pending.exists())
+        else:
+            self.assertTrue(leftover.exists())
 
     def test_reordered_outputs_and_modes_apply_only_to_right(self):
+        before = self.read_outputs()
         self.start()
         self.reconnect()
         self.wait(lambda: "applied DP-2 160000" in self.events(), "right high mode")
-        self.wait(lambda: not self.pending.exists(), "confirmed restore consumed")
+        self.wait(lambda: "confirmed the 4K/160 Hz restore" in self.journal(), "restore readback")
+        self.assertFalse(self.pending.exists())
         self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
                                            "mode DP-2 160000", "applied DP-2 160000"])
         self.assertTrue(any("right-first" in line for line in self.events()))
         self.assertTrue(any("left-first" in line for line in self.events()))
+        after = self.read_outputs()
+        self.assertEqual([(item["settings"], item["current"]) for item in after],
+                         [(item["settings"], item["current"]) for item in before])
+
+    def test_ack_before_completed_readback_allows_a_bounded_wait(self):
+        self.scenario("delayed-done")
+        self.start_confirmed_pulse()
+        self.wait(lambda: "confirmed the 4K/160 Hz restore" in self.journal(), "late restore readback")
+        events = self.events()
+        self.assertLess(events.index("applied DP-2 59997"), events.index("readback DP-2 59997"))
+        self.assertLess(events.index("applied DP-2 160000"), events.index("readback DP-2 160000"))
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
+                                           "mode DP-2 160000", "applied DP-2 160000"])
 
     def test_kill_before_apply_does_not_claim_later_manual_low(self):
         self.start()
@@ -161,62 +181,81 @@ class PackagedWaylandTests(unittest.TestCase):
         self.assertFalse(self.pending.exists())
         self.assert_no_restore_of_manual_mode(["mode DP-2 59997"])
 
-    def test_confirmed_pulse_survives_restart(self):
-        self.start()
-        self.reconnect()
-        self.wait(self.pending.is_file, "compositor-confirmed restore record")
-        self.assertEqual(json.loads(self.pending.read_text())["phase"], "confirmed")
+    def test_confirmed_pulse_cannot_restore_after_a_service_restart(self):
+        self.start_confirmed_pulse()
         self.kill_and_restart()
-        self.wait(lambda: "applied DP-2 160000" in self.events(), "restored after restart")
-        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
-                                           "mode DP-2 160000", "applied DP-2 160000"])
+        self.write(self.root / "right-rate", 59997)
+        time.sleep(2)
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
+
+    def read_outputs(self):
+        connectors = {hashlib.sha256(edid).hexdigest(): name
+                      for edid, name in zip(EDIDS, NAMES) if name != "DP-4"}
+        output = subprocess.check_output(
+            ["/usr/libexec/james-os-kvm-wayland", "read"],
+            input=json.dumps({"connectors": connectors}), text=True,
+            env={**os.environ, **self.environment},
+        )
+        return json.loads(output)
+
+    def read_right(self):
+        return self.read_outputs()[1]["current"][2]
+
+    def test_stop_gap_preserves_deliberate_120_then_low(self):
+        self.start_confirmed_pulse()
+        self.ctl("stop", UNIT)
+        self.write(self.root / "right-rate", 120000)
+        self.assertEqual(self.read_right(), 120000)
+        self.write(self.root / "right-rate", 59997)
+        self.assertEqual(self.read_right(), 59997)
+        self.start()
+        time.sleep(2)
+        self.assertEqual(self.read_right(), 59997)
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
 
     def test_confirmed_restore_retries_after_rejection(self):
         self.start()
         self.scenario("reject-restore")
         self.reconnect()
-        self.wait(lambda: "KWin did not acknowledge" in self.journal(), "first restore rejected")
-        self.assertTrue(self.pending.is_file())
-        rejected_record = json.loads(self.pending.read_text())
-        self.assertEqual(rejected_record["attempts"], 1)
-        self.assertEqual(rejected_record["phase"], "spent")
+        self.wait(lambda: "KWin explicitly rejected" in self.journal(), "first restore rejected")
+        self.assertFalse(self.pending.exists())
+        views = [line for line in self.events() if line.startswith("enumerated ")]
         rejected = time.monotonic()
         self.scenario("normal")
         self.wait(lambda: "applied DP-2 160000" in self.events(), "restore retried")
         self.assertGreater(time.monotonic() - rejected, 7.5)
+        self.assertEqual([line for line in self.events() if line.startswith("enumerated ")], views)
         self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
                                            "mode DP-2 160000", "mode DP-2 160000", "applied DP-2 160000"])
 
     def start_confirmed_pulse(self):
         self.start()
         self.reconnect()
-        self.wait(self.pending.is_file, "confirmed pulse")
-        record = json.loads(self.pending.read_text())
-        self.assertEqual(record["phase"], "confirmed")
-        return record
+        self.wait(lambda: "confirmed the 60 Hz pulse" in self.journal(), "confirmed pulse")
+        self.assertFalse(self.pending.exists())
 
     def test_observed_120_without_160_revokes_before_the_dwell(self):
-        record = self.start_confirmed_pulse()
+        self.start_confirmed_pulse()
         self.scenario("120-without-160")
-        self.wait(lambda: "sample-without-160 DP-2 120000" in self.events(), "120 Hz snapshot")
-        self.wait(lambda: "right mode is 3840x2160 at 120 Hz" in self.journal(), "ownership revoked")
-        self.assertLess(time.monotonic(), record["after"])
+        self.wait(lambda: "sample-without-160 DP-2 120000" in self.events(), "120 Hz event")
+        self.wait(lambda: "target Wayland timing is missing" in self.journal(), "ownership revoked")
         self.assertFalse(self.pending.exists())
         self.write(self.root / "right-rate", 59997)
         self.scenario("normal")
-        time.sleep(max(0, record["after"] - time.monotonic()) + 0.7)
+        time.sleep(1.9)
         self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
 
     def test_replacement_edid_revokes_a_retry_even_when_original_returns(self):
         self.scenario("reject-restore")
         self.start_confirmed_pulse()
-        self.wait(lambda: "explicitly rejected" in self.journal(), "first restore rejected")
-        retry_after = json.loads(self.pending.read_text())["retry_after"]
+        self.wait(lambda: "KWin explicitly rejected" in self.journal(), "first restore rejected")
+        retry_after = time.monotonic() + 8
         edid = self.drm / "card1-DP-2/edid"
         replacement = edid.with_suffix(".new")
         replacement.write_bytes(EDIDS[2])
         replacement.replace(edid)
-        self.wait(lambda: "DRM topology changed or is ambiguous" in self.journal(), "ownership revoked")
+        self.wait(lambda: "topology changed during the pulse" in self.journal(), "ownership revoked")
         self.assertFalse(self.pending.exists())
         self.connector(1, "connected")
         self.write(self.root / "right-rate", 59997)
@@ -229,24 +268,66 @@ class PackagedWaylandTests(unittest.TestCase):
         self.scenario("pause-after-restore")
         self.start_confirmed_pulse()
         self.wait(lambda: "applied DP-2 160000" in self.events(), "compositor accepted the restore")
-        spent = json.loads(self.pending.read_text())
-        self.assertEqual(spent["phase"], "spent")
         self.kill_and_restart()
         self.write(self.root / "right-rate", 59997)
         self.scenario("normal")
-        self.wait(lambda: not self.pending.exists(), "spent record discarded on restart")
-        time.sleep(max(0, spent["retry_after"] - time.monotonic()) + 0.7)
+        time.sleep(2)
+        self.assertFalse(self.pending.exists())
         self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
                                            "mode DP-2 160000", "applied DP-2 160000"])
         self.assertEqual((self.root / "right-rate").read_text().strip(), "59997")
+
+    def test_away_and_back_during_dwell_revokes_restore(self):
+        self.start_confirmed_pulse()
+        self.scenario("dwell-swing")
+        self.wait(lambda: "user DP-2 59997" in self.events(), "two completed user mode groups")
+        self.wait(lambda: "right output selected a different mode" in self.journal(), "revocation")
+        self.scenario("normal")
+        time.sleep(1.9)
+        self.assertIn("user DP-2 120000", self.events())
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
+
+    def test_rejection_does_not_hide_a_completed_mode_change(self):
+        self.scenario("rejection-swing")
+        self.start_confirmed_pulse()
+        self.wait(lambda: "user DP-2 59997" in self.events(), "mode changed around rejection")
+        self.wait(lambda: "right output selected a different mode" in self.journal(), "revocation")
+        self.scenario("normal")
+        time.sleep(8.3)
+        self.assertIn("user DP-2 120000", self.events())
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997",
+                                           "mode DP-2 160000"])
+
+    def test_last_roundtrip_keeps_intermediate_mode_evidence(self):
+        self.scenario("guard-swing")
+        self.start_confirmed_pulse()
+        self.wait(lambda: "user DP-2 59997" in self.events(), "mode changed in final guard")
+        self.wait(lambda: "right output selected a different mode" in self.journal(), "revocation")
+        self.assertIn("user DP-2 120000", self.events())
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
+
+    def test_unlink_failure_cannot_replay_a_leftover_file(self):
+        self.start_confirmed_pulse()
+        old_contents = b'{"version":3,"phase":"confirmed","attempts":0}'
+        self.pending.write_bytes(old_contents)
+        self.pending.parent.chmod(0o500)
+        self.addCleanup(self.pending.parent.chmod, 0o700)
+        with self.assertRaises(PermissionError):
+            self.pending.unlink()
+        self.scenario("dwell-swing")
+        self.wait(lambda: "right output selected a different mode" in self.journal(), "revocation")
+        self.scenario("normal")
+        self.assert_no_restore_of_manual_mode(["mode DP-2 59997", "applied DP-2 59997"],
+                                              leftover=self.pending)
+        self.assertEqual(self.pending.read_bytes(), old_contents)
 
     def test_earlier_confirmed_journal_has_no_restore_authority(self):
         self.pending.parent.mkdir()
         self.pending.write_text('{"phase":"confirmed","attempts":1}')
         self.write(self.root / "right-rate", 59997)
         self.start()
-        self.assertIn("discarded a previous or spent pulse record", self.journal())
-        self.assertFalse(self.pending.exists())
+        self.assertIn("earlier pulse journals have no restore authority", self.journal())
+        self.assertTrue(self.pending.exists())
         self.assertEqual(self.mutations(), [])
 
     def test_manual_exits_and_unlocks_after_the_third_rejected_restore(self):
@@ -292,15 +373,16 @@ class PackagedWaylandTests(unittest.TestCase):
         self.start()
         time.sleep(2)
         self.assertEqual(self.mutations(), [])
-        self.assertIn("ignoring pre-confirmation pulse journal", self.journal())
+        self.assertIn("earlier pulse journals have no restore authority", self.journal())
 
     def test_pre_apply_guards_refuse_mutation(self):
         self.start()
         for scenario, reason in (
             ("missing-mode", "target Wayland timing is missing"),
-            ("replaced-edid", "Wayland EDID is ambiguous"),
-            ("moved-layout", "Wayland current timings or settings changed"),
+            ("replaced-edid", "an output identity or display setting changed during the pulse"),
+            ("moved-layout", "an output identity or display setting changed during the pulse"),
             ("dpms-off", "both exact Wayland outputs must report DPMS on"),
+            ("dpms-off-with-output-mode", "both exact Wayland outputs must report DPMS on"),
         ):
             with self.subTest(scenario=scenario):
                 self.scenario(scenario)

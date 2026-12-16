@@ -74,16 +74,18 @@ monitor's preferred 4K/60 Hz timing and restores 160 Hz after verifying the
 same enabled layout, monitor identities, and modes. It requires an explicit
 DRM disconnect on the last verified right connector. KWin's Wayland output
 and mode objects select the exact target in one mode-only configuration,
-with both outputs reporting DPMS on. The service records restore ownership
-only after KWin acknowledges the 60 Hz apply and the same connection
-reports the selected timing on the verified right display. If interrupted
-before that confirmation is saved, select the desired refresh in Display
-Configuration. Earlier journals cannot authorize a restore. A changed
-timing, changed profile, or ambiguous output state cancels recovery as
-soon as it is observed. The service consumes the saved authority before
-requesting 160 Hz. Only the same running process can retry an explicit
-rejection with unchanged readback. If the result is uncertain, select
-the desired refresh in Display Configuration.
+with both outputs reporting DPMS on. Restore authority exists only in the
+Wayland connection that requested the 60 Hz change and observed both KWin's
+acknowledgment and the completed update selecting that exact mode. It ends
+when observation is interrupted or an output reports a different mode,
+profile, identity, or ambiguous state. The same connection can retry an
+explicit rejection with unchanged readback up to three total restore
+attempts. Earlier journals are left in place for diagnosis and have no
+restore authority. If the pulse is interrupted and the monitor remains at
+60 Hz, select the desired refresh in Display Configuration.
+
+See [the supervised KVM test plan](docs/kvm-physical-test.md) for a panel
+that reports 160 Hz while showing no picture.
 
 Older per-user systemd overrides pointing to a private executable must be
 removed to use the image's implementation; the per-user environment file
