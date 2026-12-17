@@ -79,6 +79,7 @@ libei
 libratbag-ratbagd
 nodejs
 npm
+openrgb-udev-rules
 perl-interpreter
 pkgconf-pkg-config
 python3-devel
