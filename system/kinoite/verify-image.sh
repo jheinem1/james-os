@@ -41,6 +41,13 @@ if rpm -ql steam | grep '/udev/rules.d/.*\.rules$'; then
   echo 'Steam now ships udev rules. Review overlaps with steam-devices.' >&2
   exit 1
 fi
+# Keep the OpenRGB hardware access rules in the host image, separate from the app.
+openrgb_rules=/usr/lib/udev/rules.d/60-openrgb.rules
+[[ $(rpm -q --qf '%{VENDOR}' openrgb-udev-rules) == 'Fedora Project' ]]
+[[ $(rpm -qf --qf '%{NAME}' "$openrgb_rules") == openrgb-udev-rules ]]
+test -s "$openrgb_rules"
+udevadm verify "$openrgb_rules"
+
 test -x /usr/bin/node
 test -x /usr/bin/steam
 test -f /usr/share/vencord/patcher.js
