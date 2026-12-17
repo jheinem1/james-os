@@ -78,8 +78,10 @@ with both outputs reporting DPMS on. Restore authority exists only in the
 Wayland connection that requested the 60 Hz change and observed both KWin's
 acknowledgment and the completed update selecting that exact mode. It ends
 when observation is interrupted or an output reports a different mode,
-profile, identity, or ambiguous state. The same connection can retry an
-explicit rejection with unchanged readback up to three total restore
+profile, identity, or ambiguous state. That evidence cancels the restore
+even when a later event in the same Wayland update returns to the prior
+state. The same connection can retry an explicit rejection with unchanged
+readback up to three total restore
 attempts. Earlier journals are left in place for diagnosis and have no
 restore authority. If the pulse is interrupted and the monitor remains at
 60 Hz, select the desired refresh in Display Configuration.

@@ -156,19 +156,13 @@ struct Output {
             current = reinterpret_cast<kde_output_device_mode_v2 *>(args[0].o);
         } else if (field == "removed") {
             removed = true;
-            if (observed) {
-                observed(*this);
-            }
-        } else if (field == "done") {
-            done = true;
-            if (observed) {
-                observed(*this);
-            }
-            return;
-        } else {
+        } else if (field != "done") {
             return; // Volatile metadata does not participate in the guard.
         }
-        done = false;
+        done = field == "done";
+        if (observed) {
+            observed(*this);
+        }
     }
 
     QJsonObject snapshot() const
@@ -245,15 +239,14 @@ struct Power {
         if (field == "mode") {
             mode = args[0].u;
             reportedMode = true;
-            done = false;
         } else if (field == "supported") {
             supported = args[0].u == 1;
-            done = false;
-        } else if (field == "done") {
-            done = true;
-            if (observed) {
-                observed();
-            }
+        } else if (field != "done") {
+            return;
+        }
+        done = field == "done";
+        if (observed) {
+            observed();
         }
     }
 };
@@ -380,7 +373,7 @@ public:
         for (const auto &state : power) {
             auto *powerState = state.get();
             state->observed = [this, powerState]() {
-                if (!powerState->on()) {
+                if (!powerState->reportedMode || !powerState->supported || powerState->mode != 0) {
                     revoke("an output stopped reporting DPMS on during the pulse");
                 }
             };
@@ -389,6 +382,7 @@ public:
             devices[index]->observed = [this, index](const Output &output) { observe(index, output); };
         }
         topologyChanged = false;
+        checkReady();
         require(applyMode(lowMode, dispatched), "KWin did not acknowledge the 60 Hz mode change: explicitly rejected");
         fprintf(stderr, "confirmed the 60 Hz pulse on %s\n", qPrintable(initialNames[1]));
 
@@ -417,28 +411,37 @@ private:
 
     void observe(int index, const Output &output)
     {
-        try {
-            const auto view = output.snapshot();
-            if (output.name != initialNames[index] || output.edid != initialEdids[index]
-                || view.value("settings") != settings[index]) {
-                revoke("an output identity or display setting changed during the pulse");
-                return;
+        // KWin can send multiple selections or settings updates before one
+        // done. Retain contrary evidence even if the completed view matches.
+        if (output.removed || output.name != initialNames[index] || output.edid != initialEdids[index]
+            || output.settings != settings[index]) {
+            revoke("an output identity or display setting changed during the pulse");
+            return;
+        }
+        if (index == 0 && output.current != leftMode) {
+            revoke("left output mode changed during the pulse");
+        } else if (index == 1 && output.current != rightMode) {
+            if (!requestedMode || output.current != requestedMode) {
+                revoke("right output selected a different mode during the pulse");
+            } else {
+                // Accept this direction only once. A return to the source
+                // before done is already a new mode selection.
+                rightMode = requestedMode;
             }
+        }
+        if (!output.done || !failure.empty()) {
+            return;
+        }
+        try {
+            (void)output.snapshot();
             if (index == 0) {
-                if (output.current != leftMode || output.uniqueMode(leftTiming) != leftMode) {
+                if (output.uniqueMode(leftTiming) != leftMode) {
                     revoke("left output mode changed during the pulse");
                 }
-                return;
-            }
-            if (output.uniqueMode(highTiming) != highMode || output.uniqueMode(lowTiming) != lowMode) {
+            } else if (output.uniqueMode(highTiming) != highMode || output.uniqueMode(lowTiming) != lowMode) {
                 revoke("right output mode objects changed during the pulse");
-            } else if (output.current != rightMode) {
-                if (output.current == requestedMode) {
-                    rightMode = requestedMode;
-                    requestedMode = nullptr;
-                } else {
-                    revoke("right output selected a different mode during the pulse");
-                }
+            } else if (rightMode == requestedMode) {
+                requestedMode = nullptr;
             }
         } catch (const std::exception &error) {
             revoke(error.what());

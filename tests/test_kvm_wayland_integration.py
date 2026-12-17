@@ -239,7 +239,7 @@ class PackagedWaylandTests(unittest.TestCase):
         self.start_confirmed_pulse()
         self.scenario("120-without-160")
         self.wait(lambda: "sample-without-160 DP-2 120000" in self.events(), "120 Hz event")
-        self.wait(lambda: "target Wayland timing is missing" in self.journal(), "ownership revoked")
+        self.wait(lambda: "right output selected a different mode" in self.journal(), "ownership revoked")
         self.assertFalse(self.pending.exists())
         self.write(self.root / "right-rate", 59997)
         self.scenario("normal")
@@ -287,7 +287,60 @@ class PackagedWaylandTests(unittest.TestCase):
         self.assertIn("user DP-2 120000", self.events())
         self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
 
-    def test_rejection_does_not_hide_a_completed_mode_change(self):
+    def test_one_output_group_cannot_hide_the_intermediate_mode_from_the_service(self):
+        before = self.read_outputs()
+        self.start_confirmed_pulse()
+        self.scenario("dwell-one-group")
+        self.wait(lambda: "user DP-2 59997" in self.events(), "batched peer choices")
+        self.wait(lambda: "right output selected a different mode" in self.journal(), "revocation")
+        self.scenario("normal")
+        time.sleep(1.9)
+        self.assert_user_low_preserved(before)
+
+    def assert_user_low_preserved(self, before):
+        self.assertIn("user DP-2 120000", self.events())
+        self.assertIn("user DP-2 59997", self.events())
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
+        after = self.read_outputs()
+        for key in ("edid", "name", "current", "settings"):
+            self.assertEqual(after[0][key], before[0][key])
+        self.assertEqual(after[1]["settings"], before[1]["settings"])
+        self.assertEqual(after[1]["current"], [3840, 2160, 59997])
+
+    def check_manual_intermediate_mode(self, scenario):
+        before = self.read_outputs()
+        with subprocess.Popen(
+            ["/usr/bin/kvm-display-recover", "--once"], stderr=subprocess.PIPE,
+            env={**os.environ, **self.environment}, text=True,
+        ) as manual:
+            try:
+                self.wait(lambda: "applied DP-2 59997" in self.events(), "manual low apply")
+                self.scenario(scenario)
+                _, errors = manual.communicate(timeout=5)
+                self.assertEqual(manual.returncode, 1, errors)
+            finally:
+                if manual.poll() is None:
+                    manual.kill()
+        self.assertIn("confirmed the 60 Hz pulse", errors)
+        self.assertIn("right output selected a different mode", errors)
+        self.scenario("normal")
+        self.assert_user_low_preserved(before)
+
+    def test_one_output_group_cannot_hide_the_intermediate_mode_from_manual(self):
+        self.check_manual_intermediate_mode("dwell-one-group")
+
+    def test_separate_output_groups_cancel_a_manual_restore(self):
+        self.check_manual_intermediate_mode("dwell-swing")
+
+    def test_one_output_group_cannot_hide_a_layout_change(self):
+        self.start_confirmed_pulse()
+        self.scenario("dwell-layout-swing")
+        self.wait(lambda: "an output identity or display setting changed" in self.journal(), "revocation")
+        self.scenario("normal")
+        time.sleep(1.9)
+        self.assertEqual(self.mutations(), ["mode DP-2 59997", "applied DP-2 59997"])
+
+    def test_rejection_does_not_hide_an_intermediate_mode_change(self):
         self.scenario("rejection-swing")
         self.start_confirmed_pulse()
         self.wait(lambda: "user DP-2 59997" in self.events(), "mode changed around rejection")
@@ -356,6 +409,18 @@ class PackagedWaylandTests(unittest.TestCase):
         self.assertEqual(self.ctl("is-active", UNIT), "active")
         self.assertEqual(self.events(), [])
         self.assertFalse(self.pending.exists())
+
+    def test_manual_without_runtime_directory_fails_promptly(self):
+        environment = {**os.environ, **self.environment}
+        del environment["XDG_RUNTIME_DIR"]
+        result = subprocess.run(
+            ["/usr/bin/kvm-display-recover", "--once"], env=environment,
+            capture_output=True, text=True, timeout=2,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("XDG_RUNTIME_DIR", result.stderr)
+        self.assertEqual(self.events(), [])
+        self.assertFalse(self.pending.with_name("lock").exists())
 
     def test_unknown_status_with_readable_edid_does_not_arm(self):
         self.start()

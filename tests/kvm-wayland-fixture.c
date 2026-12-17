@@ -158,23 +158,31 @@ static void announce_device(struct wl_resource *registry, struct device *device,
     kde_output_device_v2_send_done(resource);
 }
 
-static void send_selection(struct device *device, int rate)
+static void send_current_mode(struct device *device, int rate)
 {
     for (int index = 0; index < 4; ++index) {
         const struct mode *mode = &device->modes[index];
         if (mode->resource && !mode->removed && mode->rate == rate) {
             kde_output_device_v2_send_current_mode(device->resource, mode->resource);
-            kde_output_device_v2_send_done(device->resource);
             device->selected = rate;
             return;
         }
     }
 }
 
-static void change_away_and_back(struct device *right)
+static void send_selection(struct device *device, int rate)
 {
-    send_selection(right, 120000);
+    send_current_mode(device, rate);
+    kde_output_device_v2_send_done(device->resource);
+}
+
+static void change_away_and_back(struct device *right, bool one_group)
+{
+    send_current_mode(right, 120000);
     event("user", right->screen->name, 120000);
+    if (!one_group) {
+        kde_output_device_v2_send_done(right->resource);
+    }
     send_selection(right, 59997);
     event("user", right->screen->name, 59997);
 }
@@ -184,7 +192,9 @@ static int observe_fixture_changes(void *data)
     (void)data;
     const int rate = right_rate();
     const bool temporary_modes = scenario("120-without-160");
-    const bool swing = scenario("dwell-swing") && rate == 59997;
+    const bool one_group = scenario("dwell-one-group");
+    const bool swing = (one_group || scenario("dwell-swing")) && rate == 59997;
+    const bool moved_layout = scenario("dwell-layout-swing") && rate == 59997;
     for (struct enumeration *view = enumerations; view; view = view->next) {
         struct device *right = &view->devices[1];
         if (right->ticks_until_done > 0 && --right->ticks_until_done == 0) {
@@ -192,7 +202,11 @@ static int observe_fixture_changes(void *data)
             event("readback", right->screen->name, right->selected);
         }
         if (swing && right->selected == 59997) {
-            change_away_and_back(right);
+            change_away_and_back(right, one_group);
+        } else if (moved_layout && right->selected == 59997) {
+            kde_output_device_v2_send_geometry(right->resource, 2048, 0, 596, 335, 0, "JamesOS", "Fixture", 0);
+            kde_output_device_v2_send_geometry(right->resource, 1920, 0, 596, 335, 0, "JamesOS", "Fixture", 0);
+            kde_output_device_v2_send_done(right->resource);
         } else if (temporary_modes && right->selected != 120000) {
             if (!right->modes[0].removed && right->modes[0].resource) {
                 kde_output_device_mode_v2_send_removed(right->modes[0].resource);
@@ -305,7 +319,7 @@ static void apply_config(struct wl_client *client, struct wl_resource *resource)
     const struct transaction *change = wl_resource_get_user_data(resource);
     if (!change->mode || change->invalid) {
         if (change->mode && change->mode->rate == 160000 && scenario("rejection-swing")) {
-            send_selection(change->device, 120000);
+            send_current_mode(change->device, 120000);
             event("user", change->device->screen->name, 120000);
             kde_output_configuration_v2_send_failed(resource);
             send_selection(change->device, 59997);
@@ -376,7 +390,7 @@ static void create_config(struct wl_client *client, struct wl_resource *manager,
     } else if (scenario("moved-layout")) {
         kde_output_device_v2_send_geometry(right->resource, 2048, 0, 596, 335, 0, "JamesOS", "Fixture", 0);
     } else if (scenario("guard-swing") && right->selected == 59997) {
-        change_away_and_back(right);
+        change_away_and_back(right, true);
     }
     kde_output_device_v2_send_done(right->resource);
 }
