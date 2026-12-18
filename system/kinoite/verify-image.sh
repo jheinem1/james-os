@@ -56,6 +56,9 @@ test -s /etc/pki/rpm-gpg/RPM-GPG-KEY-chatgpt-3BFA0E4AE8B8CC16A2D9BA684A3B4A566C4
 test -x /usr/lib/1Password/1Password-BrowserSupport
 test -x /usr/bin/op
 test -x /usr/bin/james-os-install-kwin-mcp
+test -x /usr/libexec/james-os-kvm-wayland
+# Check the native client against the image libraries without opening Wayland.
+/usr/lib64/ld-linux-x86-64.so.2 --list /usr/libexec/james-os-kvm-wayland
 wheel=$(/usr/bin/james-os-install-kwin-mcp --verified-wheel)
 # The portal identifies the requester using this exact packaged desktop entry.
 python3 -I - "$wheel" <<'PY'

@@ -69,6 +69,14 @@ def report_reconnect(target, topology, settle, attempts):
 
 
 def run():
+    left = os.getenv("KVM_DISPLAY_LEFT_EDID_SHA256", "")
+    right = os.getenv("KVM_DISPLAY_RIGHT_EDID_SHA256", "")
+    if left != right and all(re.fullmatch(r"[a-f0-9]{64}", edid) for edid in (left, right)):
+        path = "/usr/libexec/james-os-kvm-mode-pulse"
+        os.execv(path, [path, *sys.argv[1:]])
+    if sys.argv[1:] == ["--once"]:
+        log("manual reset requires two distinct opt-in EDID hashes")
+        return 1
     poll = float(os.getenv("KVM_DISPLAY_POLL_INTERVAL_SECONDS", "0.5"))
     settle = float(os.getenv("KVM_DISPLAY_SETTLE_DELAY_SECONDS", "0.8"))
     attempts = int(os.getenv("KVM_DISPLAY_SETTLE_ATTEMPTS", "12"))
@@ -95,4 +103,4 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    sys.exit(run())

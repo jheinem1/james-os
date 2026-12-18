@@ -5,6 +5,14 @@ FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01
 COPY system/verimark-libfprint /tmp/verimark-libfprint
 RUN bash /tmp/verimark-libfprint/build.sh /out
 
+# Generate the native client from Fedora's KDE Wayland protocol definitions.
+FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013 AS kvm-wayland
+RUN qt_base="$(rpm -q --qf '%{VERSION}-%{RELEASE}' qt6-qtbase)" && \
+    dnf5 install -y --setopt=install_weak_deps=False \
+    gcc-c++ pkgconf-pkg-config plasma-wayland-protocols-devel "qt6-qtbase-devel-$qt_base" wayland-devel
+COPY system/kvm-wayland /tmp/kvm-wayland
+RUN bash /tmp/kvm-wayland/build.sh /out
+
 FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013
 
 COPY --from=verimark-libfprint /out/usr/lib64/libfprint-2.so.2.0.0 /usr/lib64/libfprint-2.so.2.0.0
@@ -33,6 +41,8 @@ COPY --chmod=0644 system/etc__vencord-kde-idle-sync.env /etc/vencord-kde-idle-sy
 COPY --chmod=0755 system/usr_bin__discord_encoder.py /usr/bin/discord_encoder.py
 COPY --chmod=0755 system/usr_bin__dolphin_discord_encode.py /usr/bin/dolphin_discord_encode.py
 COPY --chmod=0755 system/usr_bin__kvm-display-recover /usr/bin/kvm-display-recover
+COPY --from=kvm-wayland --chmod=0755 /out/james-os-kvm-wayland /usr/libexec/james-os-kvm-wayland
+COPY --chmod=0755 system/usr_libexec__james-os-kvm-mode-pulse /usr/libexec/james-os-kvm-mode-pulse
 COPY --chmod=0755 system/usr_bin__kde-discord-idle-sync.py /usr/bin/kde-discord-idle-sync.py
 COPY --chmod=0755 system/usr_bin__patch-discord-vencord-asar.mjs /usr/bin/patch-discord-vencord-asar.mjs
 COPY --chmod=0644 system/usr_lib_systemd_user__kvm-display-recover.service /usr/lib/systemd/user/kvm-display-recover.service
