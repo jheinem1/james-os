@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Rebuild the qualified Periphery preview in the pinned Fedora 45 builder stage.
-# This mirrors source/native/deps/fedora45/Containerfile. The archive must be
-# byte-identical to the one qualified for KWin 6.8.4-1.fc45.
+# Rebuild the vendored Periphery preview archive from source in the pinned
+# Fedora 45 toolchain (see Containerfile.reproduce). This mirrors
+# source/native/deps/fedora45/Containerfile. The archive must be byte-identical
+# to the vendored one qualified for KWin 6.8.4-1.fc45.
 set -euo pipefail
 
 source_dir=$1
@@ -50,6 +51,4 @@ build=/work/source/native/build-6.8.4-1.fc45
 echo "$plugin_sha256  $build/plugins/kwin/effects/plugins/periphery_native.so" | sha256sum -c -
 echo "$archive_sha256  $build/$name.tar.gz" | sha256sum -c -
 
-install -d -m 0755 "$out"
-tar --no-same-owner -xzf "$build/$name.tar.gz" -C "$out"
-(cd "$out/$name" && sha256sum -c --quiet SHA256SUMS)
+install -D -m 0644 "$build/$name.tar.gz" "$out/$name.tar.gz"

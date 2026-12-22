@@ -1,8 +1,13 @@
 """Static guards for the default-off, isolated Periphery preview."""
+import contextlib
 import hashlib
+import io
+import importlib.util
 import json
 import re
+import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,6 +18,12 @@ SOURCE = PREVIEW / "source"
 WRAPPER = ROOT / "system" / "usr_bin__james-os-periphery-preview"
 CONTAINERFILE = ROOT / "Containerfile"
 VERIFY = ROOT / "system" / "kinoite" / "verify-image.sh"
+INSTALLER = PREVIEW / "install_preview.py"
+ARCHIVE = PREVIEW / "periphery-preview-6.8.4-1.fc45.tar.gz"
+BUILD_SCRIPT = ROOT / ".github" / "release" / "build-kinoite.sh"
+CHANNEL = ROOT / ".github" / "release" / "kinoite-channel.sh"
+WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
+REPRODUCE_WORKFLOW = ROOT / ".github" / "workflows" / "periphery-preview.yml"
 INSTALL_ROOT = "/usr/libexec/james-os/periphery-preview"
 NAME = "periphery-preview-6.8.4-1.fc45"
 ARCHIVE_SHA256 = "10261bd4bd187846bb44946197716c80b0ed58849b26d129cf251d5604c9b98a"
@@ -23,6 +34,17 @@ FEDORA_45 = ("registry.fedoraproject.org/fedora:45@sha256:"
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def load_installer():
+    spec = importlib.util.spec_from_file_location("install_preview", INSTALLER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def files_under(root):
+    return sorted(str(path.relative_to(root)) for path in Path(root).rglob("*") if not path.is_dir())
 
 
 class PeripheryPreviewTests(unittest.TestCase):
@@ -55,7 +77,31 @@ class PeripheryPreviewTests(unittest.TestCase):
         self.assertIn("return PeripheryNativeEffect::supported();", effect)
         self.assertIn("org.kde.kwin.EffectPluginFactory6.8.4", (SOURCE / "native/build.sh").read_text())
 
-    def test_builder_reproduces_the_qualified_bytes(self):
+    def test_vendored_archive_is_the_qualified_build_of_the_vendored_source(self):
+        installer = load_installer()
+        self.assertEqual(sha256(ARCHIVE), ARCHIVE_SHA256)
+        self.assertEqual(installer.ARCHIVE_SHA256, ARCHIVE_SHA256)
+        self.assertEqual(installer.NAME, NAME)
+        wrapper = WRAPPER.read_text()
+        self.assertIn(f"sums_sha256={installer.SUMS_SHA256}\n", wrapper)
+        with tarfile.open(ARCHIVE) as bundle:
+            members = {member.name: member for member in bundle.getmembers()}
+            self.assertEqual({name.split("/", 1)[0] for name in members}, {NAME})
+            self.assertTrue(all(member.isfile() or member.isdir() for member in members.values()))
+            self.assertEqual(hashlib.sha256(bundle.extractfile(f"{NAME}/SHA256SUMS").read()).hexdigest(),
+                             installer.SUMS_SHA256)
+            plugin = bundle.extractfile(f"{NAME}/native/build-6.8.4-1.fc45/plugins/kwin/effects/plugins/"
+                                        "periphery_native.so").read()
+            self.assertEqual(hashlib.sha256(plugin).hexdigest(), PLUGIN_SHA256)
+            # Every source file in the archive is the vendored, reviewable source.
+            for name in (PREVIEW / "SOURCE.sha256").read_text().splitlines():
+                relative = name.split("  ", 1)[1]
+                packaged = members.get(f"{NAME}/{relative}")
+                if packaged is not None:
+                    self.assertEqual(bundle.extractfile(packaged).read(), (SOURCE / relative).read_bytes(),
+                                     relative)
+
+    def test_source_rebuild_is_opt_in_and_pinned(self):
         build = (PREVIEW / "build-preview.sh").read_text()
         self.assertIn(f"archive_sha256={ARCHIVE_SHA256}", build)
         self.assertIn(f"plugin_sha256={PLUGIN_SHA256}", build)
@@ -66,14 +112,63 @@ class PeripheryPreviewTests(unittest.TestCase):
                     "7a4c1af525180bad6feb928966818931b386ed046ca54c695eb2b0caec1882ec"):
             self.assertIn(pin, deps)
             self.assertIn(pin, build)
+        reproduce = (PREVIEW / "Containerfile.reproduce").read_text()
+        self.assertIn(f"FROM {FEDORA_45} AS build", reproduce)
+        workflow = REPRODUCE_WORKFLOW.read_text()
+        self.assertIn("paths:\n      - system/periphery-preview/**", workflow)
+        self.assertIn("permissions:\n  contents: read", workflow)
+        self.assertIn('cmp "$RUNNER_TEMP/periphery-out/$name" "system/periphery-preview/$name"', workflow)
+        self.assertNotIn("Containerfile.reproduce", WORKFLOW.read_text())
+        # The OS image never rebuilds the preview or downloads its toolchain.
         containerfile = CONTAINERFILE.read_text()
-        self.assertIn(f"FROM {FEDORA_45} AS periphery-preview", containerfile)
-        self.assertIn(f"COPY --from=periphery-preview /out {INSTALL_ROOT}\n", containerfile)
+        self.assertNotIn("fedora:45", containerfile)
+        self.assertNotIn("build-preview.sh", containerfile)
+        self.assertNotIn("periphery-preview/source", containerfile)
+
+    def test_image_installs_the_preview_only_through_the_checked_installer(self):
+        containerfile = CONTAINERFILE.read_text()
         copies = [line for line in containerfile.splitlines()
                   if line.startswith("COPY") and "periphery" in line]
-        self.assertEqual(len(copies), 5, copies)
-        for line in copies:
-            self.assertNotRegex(line, r"qt6/plugins|kwin/effects|/etc/|autostart|applications")
+        self.assertEqual(copies, [
+            "COPY system/periphery-preview/periphery-preview-6.8.4-1.fc45.tar.gz "
+            "system/periphery-preview/install_preview.py \\",
+            "COPY system/usr_bin__james-os-periphery-preview /tmp/periphery-preview/wrapper",
+        ])
+        self.assertIn("     system/periphery-preview/LICENSE /tmp/periphery-preview/\n", containerfile)
+        self.assertIn("ARG PERIPHERY_PREVIEW=auto\nRUN ", containerfile)
+        run = containerfile[containerfile.index("ARG PERIPHERY_PREVIEW=auto"):]
+        install = run.index('python3 -I /tmp/periphery-preview/install_preview.py "$PERIPHERY_PREVIEW" '
+                            "/tmp/periphery-preview && \\")
+        # After every package change, and before the image checks.
+        self.assertLess(run.index("bash /tmp/build.sh"), install)
+        self.assertLess(install, run.index("bash /tmp/kinoite/verify-image.sh"))
+        self.assertLess(run.index("bash /tmp/kinoite/verify-image.sh"), run.index("find /tmp -mindepth 1"))
+
+    def test_verify_image_checks_both_the_included_and_omitted_preview(self):
+        verify = VERIFY.read_text()
+        self.assertIn("if [[ -e /usr/bin/james-os-periphery-preview ]]; then\n"
+                      "  /usr/bin/james-os-periphery-preview --verify\n", verify)
+        self.assertIn(f"periphery_root={INSTALL_ROOT}/{NAME}\n", verify)
+        self.assertIn('[[ ${periphery_modules[*]} == "$periphery_root/native/build-6.8.4-1.fc45/plugins/kwin/'
+                      'effects/plugins/periphery_native.so" ]]', verify)
+        self.assertIn("elif find / -xdev -path /tmp -prune -o -iname '*periphery*' -print | grep .; then", verify)
+        self.assertIn("periphery_config=()", verify)
+        self.assertIn("periphery", verify[verify.index("periphery_config=()"):])
+
+    def test_release_records_and_can_require_the_preview(self):
+        build = BUILD_SCRIPT.read_text()
+        self.assertIn("preview_mode=${PERIPHERY_PREVIEW:-auto}", build)
+        self.assertIn('--build-arg "PERIPHERY_PREVIEW=$preview_mode"', build)
+        self.assertIn('echo "PERIPHERY_PREVIEW_STATUS=$preview_status"', build)
+        self.assertIn('if [[ "$preview_mode" == require && "$preview_status" != included ]]; then', build)
+        channel = CHANNEL.read_text()
+        self.assertIn("peripheryPreview:$preview}", channel)
+        self.assertIn('($preview == "" or $p.predicate.peripheryPreview == $preview) and', channel)
+        self.assertIn('($require != "true" or $p.predicate.peripheryPreview == "included")', channel)
+        workflow = WORKFLOW.read_text()
+        self.assertIn("PERIPHERY_PREVIEW: ${{ vars.PERIPHERY_PREVIEW_MODE || 'auto' }}", workflow)
+        self.assertIn("      require_periphery_preview:\n", workflow)
+        self.assertIn("REQUIRE_PERIPHERY_PREVIEW: ${{ inputs.require_periphery_preview }}", workflow)
 
     def test_entry_point_checks_receipts_and_never_touches_the_desktop(self):
         wrapper = WRAPPER.read_text()
@@ -88,10 +183,6 @@ class PeripheryPreviewTests(unittest.TestCase):
         launcher = (SOURCE / "native/preview.py").read_text()
         self.assertIn('"--wayland-display"', launcher)
         self.assertNotIn('"--replace"', launcher)
-        verify = VERIFY.read_text()
-        self.assertIn("/usr/bin/james-os-periphery-preview --verify", verify)
-        self.assertIn(f"{INSTALL_ROOT}/{NAME}/native/build-6.8.4-1.fc45/plugins/kwin/effects/plugins/"
-                      "periphery_native.so ]]", verify)
 
     def test_entry_point_refuses_missing_files_before_starting_anything(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -109,6 +200,184 @@ class PeripheryPreviewTests(unittest.TestCase):
                 self.assertIn("differ from their build receipt. Nothing was started.", result.stderr)
             usage = subprocess.run([wrapper, "--verify", "extra"], capture_output=True, text=True, timeout=10)
             self.assertEqual(usage.returncode, 2)
+
+
+class InstallerTests(unittest.TestCase):
+    """install_preview.run with the runtime check and final verify injected."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.installer = load_installer()
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.stage = Path(directory.name) / "stage"
+        self.dest = Path(directory.name) / "root"
+        self.stage.mkdir()
+        self.dest.mkdir()
+        shutil.copyfile(ARCHIVE, self.stage / ARCHIVE.name)
+        shutil.copyfile(WRAPPER, self.stage / "wrapper")
+        shutil.copyfile(PREVIEW / "LICENSE", self.stage / "LICENSE")
+        self.verified = []
+
+    def run_installer(self, mode, check):
+        return self.installer.run(mode, self.stage, self.dest, check=check, verify=self.verified.append)
+
+    def drift(self, native):
+        self.assertTrue((native / "runtime_target.py").is_file())
+        raise self.installer.Incompatible("Unexpected /usr/bin/python3.15 for KWin 6.8.4-1.fc45.")
+
+    def test_compatible_image_gets_only_the_isolated_files(self):
+        checked = []
+        self.assertEqual(self.run_installer("auto", checked.append), "included")
+        self.assertEqual(checked, [Path(checked[0]).parent / "native"])
+        self.assertEqual(self.verified, [self.dest])
+        files = files_under(self.dest)
+        self.assertIn("usr/bin/james-os-periphery-preview", files)
+        self.assertIn("usr/share/licenses/james-os-periphery-preview/LICENSE", files)
+        installed = [name for name in files if name.startswith(INSTALL_ROOT[1:] + f"/{NAME}/")]
+        self.assertEqual(len(installed) + 2, len(files))
+        with tarfile.open(ARCHIVE) as bundle:
+            self.assertEqual(sorted(f"{INSTALL_ROOT[1:]}/{member.name}" for member in bundle.getmembers()
+                                    if member.isfile()), installed)
+        self.assertEqual((self.dest / "usr/bin/james-os-periphery-preview").stat().st_mode & 0o7777, 0o755)
+        self.assertEqual((self.dest / "usr/share/licenses/james-os-periphery-preview/LICENSE").stat().st_mode
+                         & 0o7777, 0o644)
+
+    def test_require_installs_a_compatible_image(self):
+        self.assertEqual(self.run_installer("require", lambda native: None), "included")
+
+    def test_auto_omits_every_file_on_classified_drift(self):
+        status = self.run_installer("auto", self.drift)
+        self.assertTrue(status.startswith("omitted (runtime differs"), status)
+        self.assertIn("/usr/bin/python3.15", status)
+        self.assertEqual(files_under(self.dest), [])
+        self.assertEqual(self.verified, [])
+
+    def test_require_fails_on_drift(self):
+        with self.assertRaisesRegex(self.installer.IntegrityError, "PERIPHERY_PREVIEW=require"):
+            self.run_installer("require", self.drift)
+        self.assertEqual(files_under(self.dest), [])
+
+    def test_omit_installs_nothing_and_checks_nothing(self):
+        (self.stage / ARCHIVE.name).unlink()
+        self.assertEqual(self.run_installer("omit", self.no_check), "omitted (PERIPHERY_PREVIEW=omit)")
+        self.assertEqual(files_under(self.dest), [])
+
+    def no_check(self, native):
+        raise AssertionError("The runtime check must not run")
+
+    def test_tampered_archive_fails_even_in_auto(self):
+        data = bytearray((self.stage / ARCHIVE.name).read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        (self.stage / ARCHIVE.name).write_bytes(data)
+        for mode in ("auto", "require"):
+            with self.assertRaisesRegex(self.installer.IntegrityError, "differs from the qualified archive"):
+                self.run_installer(mode, self.drift)
+        self.assertEqual(files_under(self.dest), [])
+
+    def test_missing_archive_fails_in_auto(self):
+        (self.stage / ARCHIVE.name).unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.run_installer("auto", self.drift)
+
+    def test_unexpected_check_errors_are_not_drift(self):
+        for error in (PermissionError(13, "denied", "/usr/bin/kwin_wayland"),
+                      FileNotFoundError(2, "missing", "/usr/bin/rpm"),
+                      subprocess.TimeoutExpired(["rpm"], 10), ValueError("bad receipt line")):
+            def check(native, error=error):
+                raise error
+            with self.subTest(error=type(error).__name__):
+                with self.assertRaises(type(error)):
+                    self.run_installer("auto", check)
+                self.assertEqual(files_under(self.dest), [])
+
+    def test_failed_final_verify_fails_the_build(self):
+        def verify(dest):
+            raise subprocess.CalledProcessError(1, ["james-os-periphery-preview", "--verify"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.installer.run("auto", self.stage, self.dest, check=lambda native: None, verify=verify)
+
+    def test_existing_targets_fail_instead_of_being_overwritten(self):
+        for target in ("usr/libexec/james-os/periphery-preview", "usr/bin/james-os-periphery-preview",
+                       "usr/share/licenses/james-os-periphery-preview"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
+                dest = Path(directory)
+                (dest / target).parent.mkdir(parents=True, exist_ok=True)
+                (dest / target).symlink_to("/nonexistent")
+                for mode in ("auto", "omit"):
+                    with self.assertRaisesRegex(self.installer.IntegrityError, "already exist"):
+                        self.installer.run(mode, self.stage, dest, check=self.drift, verify=self.verified.append)
+
+    def test_unknown_mode_fails(self):
+        with self.assertRaisesRegex(self.installer.IntegrityError, "Unknown Periphery preview mode"):
+            self.run_installer("off", self.drift)
+
+    def test_main_reports_failures_with_a_nonzero_status(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            self.assertEqual(self.installer.main(["install_preview.py", "auto"]), 2)
+            (self.stage / ARCHIVE.name).write_bytes(b"not the archive")
+            self.assertEqual(self.installer.main(["install_preview.py", "auto", str(self.stage)]), 1)
+        self.assertIn("build failed: periphery-preview-6.8.4-1.fc45.tar.gz differs", stderr.getvalue())
+
+
+class RuntimeClassificationTests(unittest.TestCase):
+    """check_runtime treats only check_target's exact drift results as drift."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.installer = load_installer()
+
+    def native_raising(self, statement):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        native = Path(directory.name) / "native"
+        (native / "deps/fedora45").mkdir(parents=True)
+        (native / "deps/fedora45/runtime.sha256").write_text(
+            "0" * 64 + " /usr/bin/python3.15\n" + "1" * 64 + " /usr/lib64/libSDL3.so.0\n")
+        (native / "runtime_target.py").write_text(
+            "from pathlib import Path\n"
+            "RUNTIME = Path(__file__).parent / 'deps/fedora45/runtime.sha256'\n"
+            "def check_target(*, build=False, gamescope=False):\n"
+            "    assert gamescope and not build\n"
+            f"    {statement}\n")
+        return native
+
+    def test_drift_results(self):
+        for statement in (
+                "raise RuntimeError('Private ABI requires kwin-6.8.4-1.fc45.x86_64. Found kwin-6.8.5-1.fc45.x86_64')",
+                "raise RuntimeError('Unexpected /usr/bin/python3.15 for KWin 6.8.4-1.fc45. Rebuild and requalify.')",
+                "raise FileNotFoundError(2, 'missing', '/usr/lib64/libSDL3.so.0')"):
+            with self.subTest(statement=statement):
+                with self.assertRaises(self.installer.Incompatible):
+                    self.installer.check_runtime(self.native_raising(statement))
+
+    def test_matching_runtime_passes(self):
+        self.installer.check_runtime(self.native_raising("return None"))
+
+    def test_other_errors_stay_fatal(self):
+        for statement, error in (
+                ("raise RuntimeError('Unexpected /etc/passwd for KWin 6.8.4-1.fc45. Rebuild and requalify.')",
+                 RuntimeError),
+                ("raise RuntimeError('Missing verified build')", RuntimeError),
+                ("raise RecursionError('Private ABI requires')", RecursionError),
+                ("raise FileNotFoundError(2, 'missing', '/usr/bin/rpm')", FileNotFoundError),
+                ("raise PermissionError(13, 'denied', '/usr/bin/python3.15')", PermissionError),
+                ("import subprocess; raise subprocess.TimeoutExpired(['rpm'], 10)", subprocess.TimeoutExpired),
+                ("raise ValueError('not enough values to unpack')", ValueError)):
+            with self.subTest(statement=statement):
+                with self.assertRaises(error) as raised:
+                    self.installer.check_runtime(self.native_raising(statement))
+                self.assertNotIsInstance(raised.exception, self.installer.Incompatible)
+
+    def test_vendored_check_target_raises_only_classified_drift_messages(self):
+        target = (SOURCE / "native/runtime_target.py").read_text()
+        body = target[target.index("def check_target"):target.index("def check_plugin")]
+        self.assertEqual(body.count("raise "), 2)
+        self.assertIn('raise RuntimeError("Private ABI requires "', body)
+        self.assertIn('raise RuntimeError(f"Unexpected {filename} for KWin {KWIN}. Rebuild and requalify.")', body)
 
 
 if __name__ == "__main__":

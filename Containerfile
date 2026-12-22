@@ -5,14 +5,6 @@ FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01
 COPY system/verimark-libfprint /tmp/verimark-libfprint
 RUN bash /tmp/verimark-libfprint/build.sh /out
 
-# Rebuild the default-off Periphery preview from source with the exact
-# Fedora 45 toolchain qualified against KWin 6.8.4-1.fc45. The builder
-# fails unless the module and archive match the qualified bytes.
-FROM registry.fedoraproject.org/fedora:45@sha256:fb43adac0dba253d719715aa2fe34f7067c2cc90e6d259066f48a50849f28d6f AS periphery-preview
-COPY system/periphery-preview/source /opt/periphery-source
-COPY system/periphery-preview/build-preview.sh /opt/periphery-build-preview.sh
-RUN bash /opt/periphery-build-preview.sh /opt/periphery-source /out
-
 FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013
 
 COPY --from=verimark-libfprint /out/usr/lib64/libfprint-2.so.2.0.0 /usr/lib64/libfprint-2.so.2.0.0
@@ -47,19 +39,24 @@ COPY --chmod=0644 system/usr_lib_systemd_user__kvm-display-recover.service /usr/
 COPY --chmod=0644 system/usr_lib_systemd_user_kvm-focus-daemon.service.d__50-james-os-replacement.conf /usr/lib/systemd/user/kvm-focus-daemon.service.d/50-james-os-replacement.conf
 COPY --chmod=0644 system/usr_lib_systemd_user__kde-discord-idle-sync.service /usr/lib/systemd/user/kde-discord-idle-sync.service
 COPY --chmod=0644 system/usr_share_applications__discord-h264-encode.desktop /usr/share/applications/discord-h264-encode.desktop
-# Isolated preview files only. They are outside every KWin and Qt plugin path.
-COPY --from=periphery-preview /out /usr/libexec/james-os/periphery-preview
-COPY --chmod=0644 system/periphery-preview/LICENSE /usr/share/licenses/james-os-periphery-preview/LICENSE
-COPY --chmod=0755 system/usr_bin__james-os-periphery-preview /usr/bin/james-os-periphery-preview
+# Optional Periphery preview. install_preview.py installs it outside every KWin
+# and Qt plugin path, or omits it when KWin, Qt, Gamescope or Python differ.
+COPY system/periphery-preview/periphery-preview-6.8.4-1.fc45.tar.gz system/periphery-preview/install_preview.py \
+     system/periphery-preview/LICENSE /tmp/periphery-preview/
+COPY system/usr_bin__james-os-periphery-preview /tmp/periphery-preview/wrapper
 
 COPY system/kinoite/install-packages.sh system/kinoite/packages system/kinoite/verify-image.sh /tmp/kinoite/
 COPY --chmod=0755 system/kinoite/rollback /usr/libexec/james-os-rollback
 COPY --chmod=0644 system/kinoite/system-update.desktop /usr/share/applications/system-update.desktop
 COPY --chmod=0644 system/kinoite/system-rollback.desktop /usr/share/applications/system-rollback.desktop
 
+# auto: include when compatible, omit on runtime drift. require: fail unless
+# included. omit: never include. Integrity errors always fail.
+ARG PERIPHERY_PREVIEW=auto
 RUN mkdir -p "$GNUPGHOME" /var/lib/alternatives && chmod 700 "$GNUPGHOME" && \
     bash /tmp/build.sh && \
     python3 /tmp/plasmalogin-fingerprint-apply.py /usr/lib/pam.d/plasmalogin && \
+    python3 -I /tmp/periphery-preview/install_preview.py "$PERIPHERY_PREVIEW" /tmp/periphery-preview && \
     timeout --kill-after=5s 45s bash /usr/share/james-os/piper-kirigami/verify-image.sh && \
     timeout --kill-after=5s 45s bash /tmp/verimark-libfprint-verify && \
     bash /tmp/kinoite/verify-image.sh && \
