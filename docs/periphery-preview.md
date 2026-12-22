@@ -182,6 +182,39 @@ The launcher then removes its own process group. Desktop apps stay open.
 
 ## Qualification
 
+### Optional prebuilt archive
+
+These checks ran on 2026-12-22 in disposable Boat.dev sandbox `bx_xn2j6jwj`
+(4 vCPU, 8 GiB) with `.github/release/build-kinoite.sh`, the script CI uses
+for candidates. Nothing ran on a physical JamesOS machine.
+
+| Build | Mode | Result |
+| --- | --- | --- |
+| Commit `fad7dc0` | `require` | Included. Digest `sha256:0382be5333dee414ff71f875b81b095943860313a19e419a064368952f8a1006`. |
+| Drift test | `auto` | Omitted. Digest `sha256:6a5b0b972dfe63ed621366b4662fc64b4807d0b4d9950c81445aefb2f3507379`. |
+| Drift test | `require` | Build failed: `PERIPHERY_PREVIEW=require, but this image differs: Unexpected /usr/bin/python3.15` |
+| Damaged archive | `auto` | Build failed: the archive differs from the qualified archive. |
+
+* The drift test was a local-only commit that vendored the archive qualified
+  for Python 3.15.2. The stable image has Python 3.15.3, so the preview's own
+  runtime check reported real drift. The damaged-archive test flipped one
+  byte of the vendored archive.
+* Both successful builds passed `verify-image.sh` and `bootc container lint`
+  (12 checks passed, the same 2 existing warnings). Their RPM inventories were
+  identical. The inventory hash, `1b0f5d9e…`, is the same as the earlier
+  candidate's.
+* In the included image, `--verify` passed. The only `periphery_native.so`
+  was the isolated copy. There was no menu or autostart entry.
+* The omitted image had no `james-os-periphery-preview` command and no file
+  or directory named like Periphery anywhere.
+* `Containerfile.reproduce` rebuilt the archive from source in 80 seconds. It
+  was byte-identical to the vendored copy.
+* The unit tests passed with Python 3.12, the version on GitHub's runners.
+
+The installed preview files, the entry point and the license are unchanged
+from the build tested below. The boot, login, stale-setting, nested preview,
+unload, DRM and rollback checks were not repeated on the new image.
+
 ### Previous design: built from source in the image
 
 These checks ran on 2026-12-21 in disposable Boat.dev sandbox `bx_3f4c79zw`
@@ -251,6 +284,10 @@ first-run wizard.
 
 ## Not verified
 
+* A candidate build on GitHub's runners. Pull requests run only the unit tests
+  and the source rebuild.
+* Booting the new candidate images. Only the image build and container
+  checks ran for them.
 * Any physical JamesOS machine, GPU, display, input device or KVM switch.
 * A signed `ostree-image-signed` update through Discover. The guest rebased
   from a local unsigned registry.

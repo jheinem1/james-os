@@ -1,8 +1,9 @@
 """Static guards for the default-off, isolated Periphery preview."""
+import base64
 import contextlib
 import hashlib
-import io
 import importlib.util
+import io
 import json
 import re
 import shutil
@@ -200,6 +201,44 @@ class PeripheryPreviewTests(unittest.TestCase):
                 self.assertIn("differ from their build receipt. Nothing was started.", result.stderr)
             usage = subprocess.run([wrapper, "--verify", "extra"], capture_output=True, text=True, timeout=10)
             self.assertEqual(usage.returncode, 2)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class AttestationFilterTests(unittest.TestCase):
+    """Runs the release job's attestation check on synthetic attestations."""
+
+    DIGEST = "ab" * 32
+
+    def check(self, predicate_preview, preview="", require="false"):
+        channel = CHANNEL.read_text()
+        program = re.search(r"--arg preview \"\$preview\" --arg require \"\$require_preview\" '(.*?)'",
+                            channel, re.S).group(1)
+        predicate = {"sourceRevision": "c0ffee", "baseDigest": "sha256:base", "version": "45.1",
+                     "rpmInventorySha256": "cd" * 32}
+        if predicate_preview is not None:
+            predicate["peripheryPreview"] = predicate_preview
+        statement = {"subject": [{"digest": {"sha256": self.DIGEST}}], "predicate": predicate}
+        attestation = json.dumps([{"payload": base64.b64encode(json.dumps(statement).encode()).decode()}])
+        result = subprocess.run(
+            ["jq", "-se", "--arg", "d", self.DIGEST, "--arg", "sha", "c0ffee", "--arg", "base", "sha256:base",
+             "--arg", "version", "45.1", "--arg", "preview", preview, "--arg", "require", require, program],
+            input=attestation, capture_output=True, text=True, timeout=10)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result.returncode == 0
+
+    def test_candidate_must_match_the_recorded_status(self):
+        self.assertTrue(self.check("included", preview="included"))
+        self.assertTrue(self.check("omitted", preview="omitted"))
+        self.assertFalse(self.check("omitted", preview="included"))
+        self.assertFalse(self.check(None, preview="omitted"))
+
+    def test_promotion_can_require_an_included_preview(self):
+        self.assertTrue(self.check("included", require="true"))
+        self.assertFalse(self.check("omitted", require="true"))
+        self.assertFalse(self.check(None, require="true"))
+        # Without the requirement, promotion accepts either result and older candidates.
+        for status in ("included", "omitted", None):
+            self.assertTrue(self.check(status))
 
 
 class InstallerTests(unittest.TestCase):
