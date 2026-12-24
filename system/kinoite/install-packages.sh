@@ -41,6 +41,12 @@ REPO
 dnf5 -y --enable-repo=rpmfusion-nonfree-steam --setopt=install_weak_deps=False \
   install "${packages[@]}" libavcodec-freeworld
 
+# The pinned Kinoite base already contains the document portal, so `install`
+# alone leaves its older version in place. Pull the supported Fedora update
+# explicitly; 1.22.2 includes upstream document-portal mount lifecycle fixes.
+dnf5 -y --refresh upgrade xdg-desktop-portal
+rpm -q --whatprovides 'xdg-desktop-portal >= 1.22.2'
+
 # Resolve Fedora's graphics stack first. Freeworld tracks the upstream Mesa
 # version, but its RPM release can differ. Never let it select Fedora Mesa.
 mesa=$(rpm -q --qf '%{VERSION}' mesa-dri-drivers.x86_64)

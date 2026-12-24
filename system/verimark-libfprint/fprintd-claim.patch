@@ -1,0 +1,140 @@
+diff --git a/src/device.c b/src/device.c
+index 4de4a10..42bd0c9 100644
+--- a/src/device.c
++++ b/src/device.c
+@@ -93,6 +93,7 @@ typedef struct
+   const char * const username;
+
+   gboolean           verify_status_reported;
++  gboolean           vanished;
+ } SessionData;
+
+ typedef struct
+@@ -949,6 +950,17 @@ _fprint_device_check_for_username (FprintDevice          *rdev,
+   return g_strdup (username);
+ }
+
++static void
++remove_client (FprintDevice *rdev, const char *name)
++{
++  FprintDevicePrivate *priv = fprint_device_get_instance_private (rdev);
++
++  g_hash_table_remove (priv->clients, name);
++
++  if (g_hash_table_size (priv->clients) == 0)
++    g_object_notify (G_OBJECT (rdev), "busy");
++}
++
+ static void
+ _fprint_device_client_vanished (GDBusConnection *connection,
+                                 const char      *name,
+@@ -964,6 +976,15 @@ _fprint_device_client_vanished (GDBusConnection *connection,
+   if (session != NULL &&
+       g_strcmp0 (session->sender, name) == 0)
+     {
++      /* A driver may dispatch this watch from a nested main loop inside
++       * open or close. Waiting here would prevent the driver returning.
++       * Keep the session and busy reference until the completion callback. */
++      if (priv->current_action == ACTION_OPEN || priv->current_action == ACTION_CLOSE)
++        {
++          session->vanished = TRUE;
++          return;
++        }
++
+       g_cancellable_cancel (priv->current_cancellable);
+
+       if (!priv->current_cancellable)
+@@ -997,10 +1018,7 @@ _fprint_device_client_vanished (GDBusConnection *connection,
+
+       session_data_set_new (priv, NULL, NULL);
+     }
+-  g_hash_table_remove (priv->clients, name);
+-
+-  if (g_hash_table_size (priv->clients) == 0)
+-    g_object_notify (G_OBJECT (rdev), "busy");
++  remove_client (rdev, name);
+ }
+
+ static void
+@@ -1024,11 +1042,13 @@ _fprint_device_add_client (FprintDevice *rdev, const char *sender)
+     }
+ }
+
++static void dev_close_cb (FpDevice *dev, GAsyncResult *res, void *user_data);
++
+ static void
+ dev_open_cb (FpDevice *dev, GAsyncResult *res, void *user_data)
+ {
+   g_autoptr(GError) error = NULL;
+-  FprintDevice *rdev = user_data;
++  g_autoptr(FprintDevice) rdev = user_data;
+   FprintDevicePrivate *priv = fprint_device_get_instance_private (rdev);
+
+   g_autoptr(SessionData) session = NULL;
+@@ -1048,6 +1068,20 @@ dev_open_cb (FpDevice *dev, GAsyncResult *res, void *user_data)
+                                 "Open failed with error: %s", error->message);
+       g_dbus_method_invocation_return_gerror (invocation, dbus_error);
+       session_data_set_new (priv, NULL, NULL);
++      if (session->vanished)
++        remove_client (rdev, session->sender);
++      return;
++    }
++
++  if (session->vanished)
++    {
++      /* Consume the pending Claim. There is no Release invocation. */
++      g_dbus_method_invocation_return_error_literal (invocation, FPRINT_ERROR,
++                                                     FPRINT_ERROR_INTERNAL,
++                                                     "Claimant disconnected");
++      action_unset = NULL;
++      priv->current_action = ACTION_CLOSE;
++      fp_device_close (dev, NULL, (GAsyncReadyCallback) dev_close_cb, g_object_ref (rdev));
+       return;
+     }
+
+@@ -1121,7 +1155,7 @@ fprint_device_claim (FprintDBusDevice      *dbus_dev,
+   g_debug ("user '%s' claiming the device: %d", session->username, priv->id);
+
+   priv->current_action = ACTION_OPEN;
+-  fp_device_open (priv->dev, NULL, (GAsyncReadyCallback) dev_open_cb, rdev);
++  fp_device_open (priv->dev, NULL, (GAsyncReadyCallback) dev_open_cb, g_object_ref (rdev));
+
+   return TRUE;
+ }
+@@ -1130,7 +1164,7 @@ static void
+ dev_close_cb (FpDevice *dev, GAsyncResult *res, void *user_data)
+ {
+   g_autoptr(GError) error = NULL;
+-  FprintDevice *rdev = user_data;
++  g_autoptr(FprintDevice) rdev = user_data;
+   FprintDevicePrivate *priv = fprint_device_get_instance_private (rdev);
+
+   g_autoptr(SessionData) session = NULL;
+@@ -1139,9 +1173,18 @@ dev_close_cb (FpDevice *dev, GAsyncResult *res, void *user_data)
+
+   session = session_data_get (priv);
+   session_data_set_new (priv, NULL, NULL);
++  if (session->vanished)
++    remove_client (rdev, session->sender);
+   invocation = g_steal_pointer (&session->invocation);
+   action_unset = rdev;
+
++  if (!invocation)
++    {
++      if (!fp_device_close_finish (dev, res, &error))
++        g_warning ("Error closing device after disconnect: %s", error->message);
++      return;
++    }
++
+   if (!fp_device_close_finish (dev, res, &error))
+     {
+       g_autoptr(GError) dbus_error = NULL;
+@@ -1201,7 +1244,7 @@ fprint_device_release (FprintDBusDevice      *dbus_dev,
+   session->invocation = g_object_ref (invocation);
+
+   priv->current_action = ACTION_CLOSE;
+-  fp_device_close (priv->dev, NULL, (GAsyncReadyCallback) dev_close_cb, rdev);
++  fp_device_close (priv->dev, NULL, (GAsyncReadyCallback) dev_close_cb, g_object_ref (rdev));
+
+   return TRUE;
+ }

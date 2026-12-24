@@ -1,0 +1,9 @@
+[Unit]
+Description=JamesOS document portal mount health check
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/james-os-document-portal-health
+TimeoutStartSec=45s
+NoNewPrivileges=yes

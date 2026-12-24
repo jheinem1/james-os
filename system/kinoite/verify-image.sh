@@ -30,6 +30,13 @@ sh -n /usr/bin/steam
 
 readlink /etc/systemd/system/display-manager.service | grep -q '/plasmalogin.service$'
 rpm -q kate akonadi-server akonadi-server-mysql xdg-desktop-portal-kde xorg-x11-server-Xwayland xwaylandvideobridge
+# Reject a stale base or an unavailable update; record the resolved RPM in CI.
+[[ $(rpm -q --qf '%{VENDOR}' xdg-desktop-portal) == 'Fedora Project' ]]
+rpm -q --whatprovides 'xdg-desktop-portal >= 1.22.2'
+[[ $(rpm -q --qf '%{RSAHEADER:pgpsig}' xdg-desktop-portal) == *655a4b02f577861e ]]
+rpm -q xdg-desktop-portal
+test -x /usr/libexec/james-os-document-portal-health
+[[ $(readlink /usr/lib/systemd/user/graphical-session.target.wants/document-portal-health.timer) == /usr/lib/systemd/user/document-portal-health.timer ]]
 for package in kwrite khelpcenter kcharselect plasma-workspace-wallpapers krdp krfb; do
   if rpm -q "$package" >/dev/null; then
     echo "Unexpected default desktop package: $package" >&2

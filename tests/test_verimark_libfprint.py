@@ -88,6 +88,40 @@ class ImageWiringTest(unittest.TestCase):
         self.assertIn('-Ddrivers=all', build)
         self.assertIn("rpm -q --queryformat '%{VERSION}' libfprint", build)
 
+    def test_daemon_uses_fedora_payload_and_separate_rpm_identity(self):
+        pin = (COMPONENT / 'pin.env').read_text()
+        spec = (COMPONENT / 'fprintd.spec').read_text()
+        nvr = re.search(r'^FPRINTD_NVR=(.*)$', pin, re.M)[1]
+        for arch in ('src', 'x86_64'):
+            self.assertIn(f'fprintd-{nvr}.{arch}.rpm', spec)
+        for kind in ('SRC', 'STOCK'):
+            self.assertRegex(pin, re.compile(rf'^FPRINTD_{kind}_SHA256=[0-9a-f]{{64}}$', re.M))
+        self.assertIn('fprintd = ' + nvr, spec)
+        self.assertIn('-Dpam=false', spec)
+        self.assertNotIn('%package pam', spec)
+        self.assertIn('%meson_build src/fprintd', spec)
+        self.assertNotRegex(spec, r'(?m)^%(pre|post)(un)?\b')
+        containerfile = (REPO / 'Containerfile').read_text()
+        self.assertIn('AS fprintd-artifacts', containerfile)
+        self.assertNotIn('/usr/libexec/fprintd', containerfile)
+        self.assertIn('bash /component/install-rpm.sh /rpms', containerfile)
+
+    def test_preview_adds_only_the_verified_package_to_the_pinned_parent(self):
+        preview = (COMPONENT / 'Containerfile.preview').read_text()
+        self.assertEqual(preview.count('FROM '), 1)
+        digest = re.search(r'@sha256:([0-9a-f]{64})$', preview, re.M)[1]
+        self.assertIn(f'org.opencontainers.image.base.digest="sha256:{digest}"', preview)
+        self.assertIn('--network=none', preview)
+        self.assertIn('sha256sum -c', preview)
+        self.assertIn('bash /component/install-rpm.sh /rpms', preview)
+        self.assertNotIn('COPY ', preview)
+        install = (COMPONENT / 'install-rpm.sh').read_text()
+        self.assertIn('rpm -U --test', install)
+        self.assertIn('rpm -V --nomtime fprintd fprintd-pam', install)
+        self.assertNotIn('--nosignature', install)
+        self.assertNotIn('--nodeps', install)
+        self.assertIn('cmp "$work/keys" "$work/after"', install)
+
 
 if __name__ == '__main__':
     unittest.main()

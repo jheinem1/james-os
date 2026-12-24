@@ -26,3 +26,14 @@ if [[ -n "$missing" ]]; then
   exit 1
 fi
 echo "verimark-libfprint: libfprint ${installed_nvr} with validity-0088 installed"
+
+daemon=/usr/libexec/fprintd
+test -x "$daemon"
+test "$(rpm -qf --qf '%{NAME} %{VENDOR}' "$daemon")" = "fprintd JamesOS"
+test "$(sed -n 's/^FPRINTD_FEDORA_NVR=//p' "$info")" = "$(rpm -q --qf '%{VERSION}-%{RELEASE}' fprintd-pam)"
+test "$(sed -n 's/^FPRINTD_NVR=//p' "$info")" = "$(rpm -q --queryformat '%{VERSION}-%{RELEASE}' fprintd)"
+test "$(sed -n 's/^FPRINTD_SHA256=//p' "$info")" = "$(sha256sum "$daemon" | cut -d' ' -f1)"
+test "$(sed -n 's/^FPRINTD_PATCH_SHA256=//p' "$info")" = \
+  "$(sha256sum "$(dirname "$info")/fprintd-claim.patch" | cut -d' ' -f1)"
+LD_BIND_NOW=1 "$daemon" --help >/dev/null
+echo "verimark-libfprint: patched fprintd matches the build and loads successfully"

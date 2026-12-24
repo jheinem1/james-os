@@ -290,6 +290,9 @@ ln -sfn /usr/lib/systemd/user/kde-discord-idle-sync.service \
   /usr/lib/systemd/user/graphical-session.target.wants/kde-discord-idle-sync.service
 ln -sfn /usr/lib/systemd/user/kvm-display-recover.service \
   /usr/lib/systemd/user/graphical-session.target.wants/kvm-display-recover.service
+# Observe missing document portal mounts without restarting user services.
+ln -sfn /usr/lib/systemd/user/document-portal-health.timer \
+  /usr/lib/systemd/user/graphical-session.target.wants/document-portal-health.timer
 
 
 ###############################################################################

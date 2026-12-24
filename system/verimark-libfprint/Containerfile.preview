@@ -1,0 +1,18 @@
+# Build only from the independently verified, digest-pinned deployment.
+# Context is the repository. Pass the verified RPM output as --build-context rpms=...
+FROM ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516@sha256:0a6227fcd10ed73cae60209e07f348971b2114b5620548d1f4620361b24c26f4
+ARG SOURCE_REVISION
+ARG PACKAGE_SHA256
+RUN --network=none --mount=type=bind,source=system/verimark-libfprint,target=/component \
+    --mount=type=bind,from=rpms,target=/rpms \
+    echo "$SOURCE_REVISION" | grep -Ex '[0-9a-f]{40}' && \
+    echo "$PACKAGE_SHA256" | grep -Ex '[0-9a-f]{64}' && \
+    test ! -e /var/lib/fprint && test ! -e /var/cache/ldconfig/aux-cache && \
+    echo "$PACKAGE_SHA256  /rpms/fprintd-1.94.5-6.fc45.jamesos.1.x86_64.rpm" | sha256sum -c - && \
+    bash /component/install-rpm.sh /rpms && bash /component/verify-image.sh && \
+    rmdir /var/lib/fprint && rm -f /var/cache/ldconfig/aux-cache && \
+    bootc container lint
+LABEL org.opencontainers.image.revision="$SOURCE_REVISION" \
+      org.opencontainers.image.version="45.20261208.1.fprintd.1" \
+      org.opencontainers.image.base.digest="sha256:0a6227fcd10ed73cae60209e07f348971b2114b5620548d1f4620361b24c26f4" \
+      io.james-os.fprintd.rpm-sha256="$PACKAGE_SHA256"

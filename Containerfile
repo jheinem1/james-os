@@ -1,6 +1,16 @@
 # JamesOS on the Fedora Kinoite 45 x86_64 CI base.
 # Rebuild the base image's libfprint with the Kensington VeriMark (06cb:0088)
-# driver; build dependencies stay in this throwaway stage.
+# driver and fix fprintd cleanup when a claimant disappears during open.
+FROM quay.io/fedora/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0 AS fprintd-build
+COPY system/verimark-libfprint /component
+RUN dnf5 install -y --setopt=install_weak_deps=False rpm-build rpm-sign gnupg2 redhat-rpm-config \
+    gcc meson ninja-build libfprint-devel polkit-devel systemd-devel gettext glib2-devel \
+    cpio git-core binutils patch diffutils && \
+    bash /component/build-rpm.sh /out && bash /component/sign-build.sh /out
+
+FROM scratch AS fprintd-artifacts
+COPY --from=fprintd-build /out/ /
+
 FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013 AS verimark-libfprint
 COPY system/verimark-libfprint /tmp/verimark-libfprint
 RUN bash /tmp/verimark-libfprint/build.sh /out
@@ -9,6 +19,9 @@ FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01
 
 COPY --from=verimark-libfprint /out/usr/lib64/libfprint-2.so.2.0.0 /usr/lib64/libfprint-2.so.2.0.0
 COPY --from=verimark-libfprint /out/usr/share/james-os/verimark-libfprint /usr/share/james-os/verimark-libfprint
+RUN --network=none --mount=type=bind,source=system/verimark-libfprint,target=/component \
+    --mount=type=bind,from=fprintd-artifacts,target=/rpms \
+    bash /component/install-rpm.sh /rpms
 COPY system/verimark-libfprint/verify-image.sh /tmp/verimark-libfprint-verify
 COPY build.sh /tmp/build.sh
 COPY vencord-overlay /tmp/vencord-overlay
@@ -42,6 +55,9 @@ COPY --chmod=0644 system/usr_share_applications__discord-h264-encode.desktop /us
 
 COPY system/kinoite/install-packages.sh system/kinoite/packages system/kinoite/verify-image.sh /tmp/kinoite/
 COPY --chmod=0755 system/kinoite/rollback /usr/libexec/james-os-rollback
+COPY --chmod=0755 system/kinoite/document-portal-health.py /usr/libexec/james-os-document-portal-health
+COPY --chmod=0644 system/kinoite/document-portal-health.service /usr/lib/systemd/user/document-portal-health.service
+COPY --chmod=0644 system/kinoite/document-portal-health.timer /usr/lib/systemd/user/document-portal-health.timer
 COPY --chmod=0644 system/kinoite/system-update.desktop /usr/share/applications/system-update.desktop
 COPY --chmod=0644 system/kinoite/system-rollback.desktop /usr/share/applications/system-rollback.desktop
 
@@ -56,7 +72,7 @@ RUN mkdir -p "$GNUPGHOME" /var/lib/alternatives && chmod 700 "$GNUPGHOME" && \
     find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && \
     bootc container lint
 
-ARG JAMES_OS_VERSION=45.20261219.1
+ARG JAMES_OS_VERSION=45.20261223.1
 LABEL containers.bootc="1" \
       org.opencontainers.image.version="${JAMES_OS_VERSION}" \
       org.opencontainers.image.source="https://github.com/jheinem1/james-os"

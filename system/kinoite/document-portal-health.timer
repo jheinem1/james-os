@@ -1,0 +1,8 @@
+[Unit]
+Description=Periodically check Flatpak document portal mount health
+PartOf=graphical-session.target
+
+[Timer]
+OnActiveSec=2min
+OnUnitActiveSec=5min
+AccuracySec=30s
