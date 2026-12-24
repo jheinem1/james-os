@@ -2,6 +2,8 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import spec_from_loader, module_from_spec
 from pathlib import Path
 import unittest
+import shutil
+import subprocess
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -67,7 +69,16 @@ class PortalHealthTest(unittest.TestCase):
     def test_image_includes_update_and_timer(self):
         root = ROOT / 'system/kinoite'
         self.assertIn('upgrade xdg-desktop-portal', (root / 'install-packages.sh').read_text())
-        self.assertIn('xdg-desktop-portal >= 1.22.2', (root / 'verify-image.sh').read_text())
+        self.assertIn("'%{VERSION}' xdg-desktop-portal.x86_64", (root / 'verify-image.sh').read_text())
         for suffix in ('service', 'timer'):
             self.assertIn(f'system/kinoite/document-portal-health.{suffix}', (ROOT / 'Containerfile').read_text())
         self.assertIn('graphical-session.target.wants/document-portal-health.timer', (ROOT / 'build.sh').read_text())
+
+    @unittest.skipUnless(shutil.which('rpm'), 'requires the RPM version comparator')
+    def test_rpm_version_floor(self):
+        script = (ROOT / 'system/kinoite/verify-image.sh').read_text()
+        check = next(line for line in script.splitlines() if line.startswith('[[ $(rpm --eval "%{expr:'))
+        for version, expected in [('1.22.1', 1), ('1.22.2~rc1', 1), ('1.22.2', 0), ('1.22.10', 0)]:
+            with self.subTest(version=version):
+                result = subprocess.run(['bash', '-c', 'portal_version=$1\n' + check, 'test', version])
+                self.assertEqual(result.returncode, expected)

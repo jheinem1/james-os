@@ -32,7 +32,9 @@ readlink /etc/systemd/system/display-manager.service | grep -q '/plasmalogin.ser
 rpm -q kate akonadi-server akonadi-server-mysql xdg-desktop-portal-kde xorg-x11-server-Xwayland xwaylandvideobridge
 # Reject a stale base or an unavailable update; record the resolved RPM in CI.
 [[ $(rpm -q --qf '%{VENDOR}' xdg-desktop-portal) == 'Fedora Project' ]]
-rpm -q --whatprovides 'xdg-desktop-portal >= 1.22.2'
+portal_version=$(rpm -q --qf '%{VERSION}' xdg-desktop-portal.x86_64)
+[[ $portal_version =~ ^[0-9][0-9A-Za-z.~^+_]*$ ]]
+[[ $(rpm --eval "%{expr:v\"$portal_version\" >= v\"1.22.2\"}") == 1 ]]
 [[ $(rpm -q --qf '%{RSAHEADER:pgpsig}' xdg-desktop-portal) == *655a4b02f577861e ]]
 rpm -q xdg-desktop-portal
 test -x /usr/libexec/james-os-document-portal-health
