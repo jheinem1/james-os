@@ -56,17 +56,42 @@ changing that override. This fix preserves browser permission enforcement.
 ## KVM display recovery
 
 The image starts `kvm-display-recover.service` with the KDE graphical session.
-It observes reconnects and lets KDE restore the layout. It does not enable or
-disable displays or change mode, position, color, priority, or focus. A display
+By default it observes reconnects and lets KDE restore the layout without
+changing any display settings. A display
 deliberately disabled just before unplugging is indistinguishable from one KDE
 failed to restore, so the service only logs the outcome. If KDE does not
 restore the display, re-enable it deliberately in System Settings.
 
 Poll and settle timing defaults are in `/etc/kvm-display-recover.env`;
 per-user timing overrides can go in `~/.config/kvm-display-recover.env`.
-Older target, connector, mode, position, and scale overrides are no longer
-used. An existing per-user systemd override pointing to an older private
-script must be retired separately to use the image's implementation.
+An optional mode reset is available for extended two-monitor layouts where the
+right SDR monitor is already set to 3840×2160 at 160 Hz, but can stay black
+after a KVM switch. Set both `KVM_DISPLAY_LEFT_EDID_SHA256` and
+`KVM_DISPLAY_RIGHT_EDID_SHA256` in the per-user environment file to the
+SHA-256 hashes of the physical displays' connected `/sys/class/drm/*/edid`
+files (not connector names). The service then briefly selects the right
+monitor's preferred 4K/60 Hz timing and restores 160 Hz after verifying the
+same enabled layout, monitor identities, and modes. It requires an explicit
+DRM disconnect on the last verified right connector. KWin's Wayland output
+and mode objects select the exact target in one mode-only configuration,
+with both outputs reporting DPMS on. Restore authority exists only in the
+Wayland connection that requested the 60 Hz change and observed both KWin's
+acknowledgment and the completed update selecting that exact mode. It ends
+when observation is interrupted or an output reports a different mode,
+profile, identity, or ambiguous state. That evidence cancels the restore
+even when a later event in the same Wayland update returns to the prior
+state. The same connection can retry an explicit rejection with unchanged
+readback up to three total restore
+attempts. Earlier journals are left in place for diagnosis and have no
+restore authority. If the pulse is interrupted and the monitor remains at
+60 Hz, select the desired refresh in Display Configuration.
+
+See [the supervised KVM test plan](docs/kvm-physical-test.md) for a panel
+that reports 160 Hz while showing no picture.
+
+Older per-user systemd overrides pointing to a private executable must be
+removed to use the image's implementation; the per-user environment file
+only supplies settings and does not replace the executable.
 
 Older setups may still have `kvm-focus-daemon.service` enabled in their home
 directory. Both watchers reset the same display, so running them together can

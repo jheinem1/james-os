@@ -17,6 +17,13 @@ loader.exec_module(recover)
 
 
 class ReconnectTests(unittest.TestCase):
+    def test_manual_without_opt_in_exits_instead_of_observing(self):
+        with patch.dict(recover.os.environ, {}, clear=True), \
+                patch.object(recover.sys, "argv", ["kvm-display-recover", "--once"]), \
+                patch.object(recover, "drm_outputs") as scan:
+            self.assertEqual(recover.run(), 1)
+            scan.assert_not_called()
+
     def simulate(self, samples, kde_samples):
         class EndSimulation(Exception):
             pass

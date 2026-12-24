@@ -1,0 +1,337 @@
+#!/usr/bin/env python3
+"""Opt-in 4K/160 Hz SDR right-monitor recovery after a verified reconnect."""
+
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from typing import NamedTuple
+
+UHD = [3840, 2160]
+HIGH = [*UHD, 160000]
+BASELINE_GRACE_SECONDS = 12
+PULSE_COOLDOWN_SECONDS = 30
+COMMAND_TIMEOUT = 5
+PULSE_TIMEOUT = 35
+QUERY_ERRORS = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+
+
+def log(message):
+    print(f"[kvm-display-recover] {message}", file=sys.stderr, flush=True)
+
+
+def pause(message):
+    log(message)
+    while True:
+        time.sleep(60)
+
+
+class DrmSnapshot(NamedTuple):
+    connected: dict
+    disconnected: set
+
+
+def drm_outputs(root):
+    connected = {}
+    disconnected = set()
+    names = set()
+    for status in root.glob("card*-*/status"):
+        match = re.fullmatch(r"card[0-9]+-(.+)", status.parent.name)
+        if not match or match[1].startswith("Writeback-"):
+            continue
+        name = match[1]
+        if name in names:
+            return None
+        names.add(name)
+        try:
+            state = status.read_text().strip()
+            if state == "disconnected":
+                disconnected.add(name)
+                continue
+            if state != "connected":
+                return None
+            edid = (status.parent / "edid").read_bytes()
+        except OSError:
+            return None
+        if len(edid) < 128 or not edid.startswith(bytes.fromhex("00ffffffffffff00")):
+            return None
+        identity = hashlib.sha256(edid).hexdigest()
+        if identity in connected:
+            return None
+        connected[identity] = name
+    return DrmSnapshot(connected, disconnected)
+
+
+def connected_outputs(root):
+    snapshot = drm_outputs(root)
+    return snapshot.connected if snapshot is not None else None
+
+
+class GuardBlocked(OSError):
+    """The native guard exited before sending a mode request."""
+
+
+def query(action, connectors, **changes):
+    try:
+        result = subprocess.run(
+            ["/usr/libexec/james-os-kvm-wayland", action],
+            input=json.dumps({"connectors": connectors, **changes}),
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE if action == "read" else None,
+            text=True, timeout=COMMAND_TIMEOUT if action == "read" else PULSE_TIMEOUT, check=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        reason = (exc.stderr or "").strip() or f"Wayland transaction exited with status {exc.returncode}"
+        if action == "pulse" and exc.stdout:
+            reason = json.loads(exc.stdout)["error"]
+        if exc.returncode == 2:
+            raise GuardBlocked(reason) from exc
+        raise OSError(reason) from exc
+    return json.loads(result.stdout)
+
+
+def read_pair(connectors, identities):
+    pair = query("read", connectors)
+    if len(pair) != 2 or [output["edid"] for output in pair] != identities:
+        return None
+    return pair
+
+
+def unique_mode(output, timing):
+    return sum(mode["timing"] == timing for mode in output["modes"]) == 1
+
+
+def profile(pair):
+    left, right = pair
+    return {"left": {**left["settings"], "mode": left["current"]},
+            "right": right["settings"]}
+
+
+def changed_settings(before, after):
+    return ", ".join(f"{side}.{key}" for side in ("left", "right")
+                     for key in sorted(before[side].keys() | after[side].keys())
+                     if before[side].get(key) != after[side].get(key))
+
+
+def selection(pair, low):
+    right = pair[1]
+    return (profile(pair), right["current"], unique_mode(right, HIGH), unique_mode(right, low))
+
+
+def is_pulse_timing(timing):
+    return timing[:2] == UHD and 59990 <= timing[2] <= 60010
+
+
+def describe_mode(mode):
+    return f"{mode[0]}x{mode[1]} at {mode[2] / 1000:g} Hz"
+
+
+def pulse_mode(pair):
+    left, right = pair
+    left_settings, right_settings = left["settings"], right["settings"]
+    if not (left_settings["enabled"] == right_settings["enabled"] == 1
+            and right_settings["hdr"] == 0 and left_settings["rotation"] == right_settings["rotation"] == 0
+            and left_settings["replicationSource"] == right_settings["replicationSource"] == ""
+            and left_settings["priority"] > 0 and right_settings["priority"] > 0
+            and left_settings["priority"] != right_settings["priority"]
+            and left_settings["scale"] > 0
+            and left_settings["pos"]["x"] + left["current"][0] / left_settings["scale"]
+            <= right_settings["pos"]["x"]
+            and right["current"] == HIGH and unique_mode(right, HIGH)):
+        return None
+    candidates = [m for m in right["modes"] if is_pulse_timing(m["timing"])]
+    preferred = [m for m in candidates if m["preferred"]]
+    choices = preferred or candidates
+    if len(choices) == 1 and unique_mode(right, choices[0]["timing"]):
+        return choices[0]["timing"]
+    return None
+
+
+class Recovery:
+    def __init__(self, root, identities, settle, settle_attempts):
+        self.root = root
+        self.identities = identities
+        self.settle = settle
+        self.settle_attempts = settle_attempts
+        self.baseline = None
+        self.baseline_at = 0
+        self.missing_since = None
+        self.reconnect_until = None
+        self.reconnect_reason = None
+        self.pulse_not_before = 0
+        self.next_baseline = 0
+        self.stable_sample = None
+        self.stable_since = 0
+
+    def start_pulse(self, connectors, expected, low):
+        settings, selected, _, _ = expected
+        left = dict(settings["left"])
+        left_mode = left.pop("mode")
+        try:
+            # The native worker keeps one subscription through the pulse,
+            # dwell and any retries. Nothing on disk can authorize a restore.
+            confirmed = query("pulse", connectors, settings=[left, settings["right"]],
+                              current=[left_mode, selected], target=low, parent=os.getpid())
+        except GuardBlocked as exc:
+            self.reconnect_reason = str(exc)
+            return False
+        except QUERY_ERRORS:
+            self.baseline = self.reconnect_until = None
+            self.pulse_not_before = time.monotonic() + PULSE_COOLDOWN_SECONDS
+            raise
+        self.baseline = self.reconnect_until = None
+        self.pulse_not_before = time.monotonic() + PULSE_COOLDOWN_SECONDS
+        return confirmed is True
+
+    def tick(self):
+        now = time.monotonic()
+        drm = drm_outputs(self.root)
+        identities = set(self.identities)
+        if (self.baseline is not None and self.missing_since is None
+                and self.reconnect_until is None
+                and now - self.baseline_at > BASELINE_GRACE_SECONDS):
+            self.baseline = None
+        if drm is None:
+            self.stable_sample = None
+            if self.reconnect_until is not None:
+                self.reconnect_reason = "DRM identity or connector status was unavailable"
+            return
+        connectors = drm.connected
+        if connectors.keys() != identities:
+            self.stable_sample = None
+            self.reconnect_until = None
+            if not connectors or not connectors.keys() < identities:
+                self.baseline = self.missing_since = None
+            elif (self.missing_since is not None and self.identities[0] not in connectors):
+                self.baseline = self.missing_since = None
+            elif (self.baseline is not None and self.baseline[2] in drm.disconnected
+                  and self.identities[0] in connectors and self.missing_since is None):
+                self.missing_since = now
+            return
+
+        right_connector = connectors[self.identities[1]]
+        if self.missing_since is not None:
+            absent = now - self.missing_since
+            self.missing_since = None
+            if self.baseline is not None:
+                self.reconnect_until = now + self.settle * self.settle_attempts
+                self.reconnect_reason = "Wayland settings did not settle"
+                log(f"right monitor {right_connector} returned after {absent:.1f}s; verifying the mode pulse")
+        if self.reconnect_until is not None and now >= self.reconnect_until:
+            self.baseline = self.reconnect_until = None
+            log(f"skipped the pulse on {right_connector}: {self.reconnect_reason}")
+
+        idle = self.reconnect_until is None
+        if idle:
+            if now < self.next_baseline:
+                return
+            self.next_baseline = now + 2
+
+        pair = read_pair(connectors, self.identities)
+        if pair is None or connected_outputs(self.root) != connectors:
+            self.reconnect_reason = "Wayland and DRM did not agree on the connected outputs"
+            self.stable_sample = None
+            return
+
+        if idle:
+            low = pulse_mode(pair)
+            self.baseline = (profile(pair), low, right_connector) if low else None
+            self.baseline_at = now
+            return
+
+        low = self.baseline[1]
+        observed = selection(pair, low)
+        settings, selected, high_available, low_available = observed
+        sample = (connectors, observed)
+        now = time.monotonic()
+        if sample != self.stable_sample:
+            self.stable_sample = sample
+            self.stable_since = now
+            self.reconnect_reason = "Wayland settings or timings did not settle"
+            return
+        if now - self.stable_since < self.settle:
+            return
+        if not high_available or not low_available:
+            self.reconnect_reason = (f"4K/160 Hz or the recorded pulse timing "
+                                     f"({describe_mode(low)}) was missing or ambiguous")
+            return
+        changed = changed_settings(self.baseline[0], settings)
+        if selected != HIGH:
+            why = f"right mode is {describe_mode(selected)}, expected {describe_mode(HIGH)}"
+        elif changed:
+            why = f"settings changed ({changed})"
+        elif now < self.pulse_not_before:
+            why = (f"{PULSE_COOLDOWN_SECONDS}-second pulse cooldown "
+                   f"({self.pulse_not_before - now:.1f}s remaining)")
+        else:
+            self.start_pulse(connectors, observed, low)
+            return
+        self.baseline = self.reconnect_until = None
+        log(f"skipped the pulse on {right_connector}: {why}")
+
+
+def run(root, identities, runtime, oneshot):
+    poll = float(os.getenv("KVM_DISPLAY_POLL_INTERVAL_SECONDS", "0.5"))
+    settle = float(os.getenv("KVM_DISPLAY_SETTLE_DELAY_SECONDS", "0.8"))
+    attempts = int(os.getenv("KVM_DISPLAY_SETTLE_ATTEMPTS", "12"))
+    recovery = Recovery(root, identities, settle, attempts)
+    if any((runtime / name).exists() for name in ("pending-v1.json", "pending-v2.json")):
+        log("earlier pulse journals have no restore authority; retained for diagnosis")
+    log("started; watching for a verified display reconnect")
+    if oneshot:
+        connectors = connected_outputs(root)
+        pair = read_pair(connectors, identities) if connectors and connectors.keys() == set(identities) else None
+        low = pulse_mode(pair) if pair else None
+        if not low:
+            log("manual reset skipped: display pair did not match the verified layout")
+            return 1
+        if recovery.start_pulse(connectors, selection(pair, low), low):
+            return 0
+        log(f"manual reset skipped: {recovery.reconnect_reason}")
+        return 1
+    last_error = None
+    next_log = 0
+    while True:
+        try:
+            recovery.tick()
+        except QUERY_ERRORS as exc:
+            recovery.stable_sample = None
+            if recovery.reconnect_until is not None:
+                recovery.reconnect_reason = "Wayland verification unavailable; see preceding service logs"
+            reason = str(exc)
+            if reason != last_error or time.monotonic() >= next_log:
+                log(f"display verification or request blocked: {reason}")
+                last_error, next_log = reason, time.monotonic() + 60
+        time.sleep(poll)
+
+
+def main():
+    oneshot = sys.argv[1:] == ["--once"]
+    root = Path(os.getenv("KVM_DISPLAY_DRM_ROOT", "/sys/class/drm"))
+    identities = [os.getenv("KVM_DISPLAY_LEFT_EDID_SHA256", ""),
+                  os.getenv("KVM_DISPLAY_RIGHT_EDID_SHA256", "")]
+    if len(set(identities)) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", item) for item in identities):
+        return
+    runtime_dir = os.getenv("XDG_RUNTIME_DIR", "")
+    if not os.path.isabs(runtime_dir):
+        if oneshot:
+            log("manual reset skipped: XDG_RUNTIME_DIR is missing or is not an absolute path")
+            return 1
+        pause("missing user runtime directory; recovery is paused")
+    runtime = Path(runtime_dir) / "james-os-kvm-display-recover"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    with (runtime / "lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return run(root, identities, runtime, oneshot)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except QUERY_ERRORS as exc:
+        log(str(exc))
+        sys.exit(1)
