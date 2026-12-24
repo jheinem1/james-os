@@ -91,6 +91,32 @@ test -f /usr/include/cairo/cairo-gobject.h
 test -x /usr/bin/scb
 command -v tailscaled
 
+# Periphery is an optional, windowed preview. When included it must match the
+# qualified KWin, Qt, Gamescope and Python bytes. When omitted, no file remains.
+# Either way the desktop compositor must not be able to discover or enable it.
+periphery_root=/usr/libexec/james-os/periphery-preview/periphery-preview-6.8.4-1.fc45
+if [[ -e /usr/bin/james-os-periphery-preview ]]; then
+  /usr/bin/james-os-periphery-preview --verify
+  mapfile -t periphery_modules < <(find / -xdev -path /tmp -prune -o -name 'periphery_native*.so*' -print)
+  [[ ${periphery_modules[*]} == "$periphery_root/native/build-6.8.4-1.fc45/plugins/kwin/effects/plugins/periphery_native.so" ]]
+elif find / -xdev -path /tmp -prune -o -iname '*periphery*' -print | grep .; then
+  echo 'The Periphery preview was omitted, but some of its files remain.' >&2
+  exit 1
+fi
+periphery_config=()
+for path in /etc/xdg /etc/environment /etc/environment.d /etc/profile /etc/profile.d /etc/skel \
+    /usr/lib/environment.d /usr/lib/systemd/user /usr/share/kwin /usr/share/plasma /usr/etc; do
+  if [[ -e $path ]]; then periphery_config+=("$path"); fi
+done
+if grep -rIl -i periphery "${periphery_config[@]}"; then
+  echo 'Periphery must not be configured, autostarted or added to a plugin path.' >&2
+  exit 1
+fi
+if find /usr/share/applications /etc/xdg/autostart -name '*periphery*' | grep .; then
+  echo 'Periphery has no launcher or autostart entry in this preview.' >&2
+  exit 1
+fi
+
 # A CPU-only encoding probe for the codec used by Dolphin's Discord action.
 ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc2=size=64x64:rate=10 \
   -f lavfi -i sine -t 0.5 -c:v libx264 -c:a aac -y /tmp/james-os-encoder-check.mp4
