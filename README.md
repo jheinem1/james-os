@@ -66,7 +66,11 @@ The watcher still polls DRM every 0.5 seconds by default, but authenticated
 kernel DRM hotplug notifications also wake it immediately and initiate a
 bounded 25 ms sampling burst. If netlink monitoring is unavailable it falls
 back to polling. A notification alone, including a generic card event, never
-authorizes a mode change.
+authorizes a mode change. The default observer also reports an exact physical
+pair that disappears and returns but is only partially represented in KScreen.
+It waits for stable connector identities, checks again after the read and
+rate-limits reports. This is diagnostic only: a disabled output can be intended,
+and a missing output cannot be repaired through KScreen.
 
 Poll and settle timing defaults are in `/etc/kvm-display-recover.env`;
 per-user timing overrides can go in `~/.config/kvm-display-recover.env`.

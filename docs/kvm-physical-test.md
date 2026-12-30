@@ -29,6 +29,16 @@ all; a DDC-reported disconnect is not necessarily a DRM disconnect.
 The incident report does not establish which occurred. Never substitute a
 generic hotplug or DDC event for the explicit DRM state guard.
 
+The default observer separately reports a full known pair returning with
+only one enabled in KScreen, including the case where both outputs vanished
+and the left output never reappeared in the compositor registry. It learns
+an in-session exact two-EDID/connector pair, waits for two stable seconds
+after return, makes a bounded read, checks the physical pair again, and
+rate-limits diagnostic reports. Different/unknown identities invalidate the
+observation. It cannot distinguish an intentionally disabled output, never
+requests a rescan, and never authorizes a mode reset. The opt-in right-pulse
+worker is unchanged.
+
 For diagnostics, start kernel and udev capture before the normal KVM switch.
 Keep the DRM event even if it only identifies the card or the immediate
 snapshot returns the same connector map. Take a snapshot at the event and

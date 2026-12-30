@@ -79,6 +79,33 @@ class ReconnectTests(unittest.TestCase):
         query.assert_not_called()
 
 
+    def test_default_observer_reports_partial_topology_after_full_return(self):
+        class EndSimulation(Exception):
+            pass
+
+        both = {"acer": "DP-3", "gigabyte": "DP-2"}
+        samples = iter([both, both, {}, both, both, both])
+        def scan():
+            try:
+                return next(samples)
+            except StopIteration as exc:
+                raise EndSimulation from exc
+        with patch.object(recover, "drm_outputs", side_effect=scan), \
+                patch.object(recover.time, "monotonic", side_effect=[0, 2, 3, 4, 6]), \
+                patch.object(recover, "query_outputs", return_value={"DP-2": {"enabled": True}}) as query, \
+                patch.object(recover, "read_state") as pair_query, \
+                patch.object(recover, "log") as logs, \
+                patch.object(recover._hotplug, "HotplugWakeup"), \
+                patch.object(subprocess, "run") as apply, \
+                patch.dict(recover.os.environ, {}, clear=True):
+            with self.assertRaises(EndSimulation):
+                recover.run()
+            pair_query.assert_not_called()
+            query.assert_called_once()
+            apply.assert_not_called()
+            self.assertIn("missing from KScreen: DP-3", logs.call_args.args[0])
+
+
 class DrmIdentityTests(unittest.TestCase):
     def test_identical_edids_are_ambiguous(self):
         with tempfile.TemporaryDirectory() as root:
@@ -89,6 +116,13 @@ class DrmIdentityTests(unittest.TestCase):
                 (connector / "edid").write_bytes(bytes.fromhex("00ffffffffffff00") + bytes(120))
             self.assertIsNone(recover.drm_outputs(Path(root)))
 
+    def test_unknown_status_is_not_an_explicit_disconnect(self):
+        with tempfile.TemporaryDirectory() as root:
+            connector = Path(root) / "card1-DP-2"
+            connector.mkdir()
+            (connector / "status").write_text("unknown\n")
+            self.assertIsNone(recover.drm_outputs(Path(root)))
+
     def test_no_edid_does_not_guess_identity(self):
         with tempfile.TemporaryDirectory() as root:
             connector = Path(root) / "card1-DP-2"
@@ -96,6 +130,104 @@ class DrmIdentityTests(unittest.TestCase):
             (connector / "status").write_text("connected\n")
             (connector / "edid").write_bytes(b"")
             self.assertIsNone(recover.drm_outputs(Path(root)))
+
+
+class TopologyDiagnosticTests(unittest.TestCase):
+    BOTH = {"acer": "DP-3", "gigabyte": "DP-2"}
+    RIGHT = {"DP-2": {"enabled": True}}
+
+    def setUp(self):
+        from unittest.mock import Mock
+        self.diag = recover.TopologyDiagnostic()
+        self.query = Mock(return_value=self.RIGHT)
+        self.rescan = Mock(return_value=self.BOTH)
+        self.log = Mock()
+
+    def tick(self, connectors, now):
+        self.diag.tick(connectors, now, self.query, self.rescan, self.log)
+
+    def returned(self):
+        self.tick(self.BOTH, 0)
+        self.tick(self.BOTH, 2)
+        self.tick({}, 3)
+        self.tick(self.BOTH, 4)
+        self.tick(self.BOTH, 5.99)
+        self.query.assert_not_called()
+        self.tick(self.BOTH, 6)
+
+    def test_real_both_disconnected_then_only_right_exported(self):
+        self.returned()
+        self.query.assert_called_once()
+        self.log.assert_called_once()
+        self.assertIn("missing from KScreen: DP-3", self.log.call_args.args[0])
+        self.tick(self.BOTH, 30)
+        self.query.assert_called_once()
+
+    def test_healthy_pair_does_not_report(self):
+        self.query.return_value = {**self.RIGHT, "DP-3": {"enabled": True}}
+        self.returned()
+        self.log.assert_not_called()
+
+    def test_intentionally_disabled_is_ambiguous_not_autofixed(self):
+        self.query.return_value = {**self.RIGHT, "DP-3": {"enabled": False}}
+        self.returned()
+        self.assertIn("KScreen disabled: DP-3", self.log.call_args.args[0])
+        self.assertIn("left unchanged", self.log.call_args.args[0])
+
+    def test_registry_unavailable_not_inferred_as_missing(self):
+        self.query.return_value = None
+        self.returned()
+        self.assertIn("registry unavailable", self.log.call_args.args[0])
+
+    def test_foreign_registry_output_not_inferred_as_missing(self):
+        self.query.return_value = {**self.RIGHT, "DP-1": {"enabled": True}}
+        self.returned()
+        self.assertIn("unrelated outputs", self.log.call_args.args[0])
+
+    def test_stale_query_discarded(self):
+        self.rescan.return_value = {}
+        self.returned()
+        self.log.assert_not_called()
+
+    def test_new_edid_or_connector_invalidates_known_pair(self):
+        for alternate in ({"another": "DP-3", "gigabyte": "DP-2"},
+                          {"acer": "DP-1", "gigabyte": "DP-2"}):
+            with self.subTest(alternate=alternate):
+                self.setUp()
+                self.tick(self.BOTH, 0)
+                self.tick(self.BOTH, 2)
+                self.tick({}, 3)
+                self.tick(alternate, 4)
+                self.tick(alternate, 8)
+                self.query.assert_not_called()
+
+    def test_unknown_snapshot_invalidates_known_pair(self):
+        self.tick(self.BOTH, 0)
+        self.tick(self.BOTH, 2)
+        self.tick({}, 3)
+        self.tick(None, 4)
+        self.tick(self.BOTH, 5)
+        self.tick(self.BOTH, 8)
+        self.query.assert_not_called()
+
+    def test_repeat_cycles_are_rate_limited(self):
+        self.returned()
+        self.tick({}, 7)
+        self.tick(self.BOTH, 8)
+        self.tick(self.BOTH, 10)
+        self.query.assert_called_once()
+        self.tick(self.BOTH, 36)
+        self.assertEqual(self.query.call_count, 2)
+
+    def test_storm_does_not_query_until_stable(self):
+        self.tick(self.BOTH, 0)
+        self.tick(self.BOTH, 2)
+        for n in range(3, 103):
+            self.tick({}, n)
+            self.tick(self.BOTH, n + .1)
+        self.query.assert_not_called()
+        self.tick(self.BOTH, 105)
+        self.query.assert_called_once()
 
 
 if __name__ == "__main__":

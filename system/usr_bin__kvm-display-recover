@@ -35,8 +35,11 @@ def drm_outputs(root=Path("/sys/class/drm")):
         if not match or match[1].startswith("Writeback-"):
             continue
         try:
-            if status.read_text().strip() != "connected":
+            state = status.read_text().strip()
+            if state == "disconnected":
                 continue
+            if state != "connected":
+                return None
             edid = (status.parent / "edid").read_bytes()
         except OSError:
             return None
@@ -51,17 +54,96 @@ def drm_outputs(root=Path("/sys/class/drm")):
     return result
 
 
-def read_state(connectors):
+def query_outputs():
+    """Read the registry without discarding a partial-but-valid snapshot."""
     try:
         raw = subprocess.check_output(["kscreen-doctor", "-j"], timeout=4)
         outputs = json.loads(raw)["outputs"]
+        if not isinstance(outputs, list) or any(
+            not isinstance(o, dict) or not isinstance(o.get("name"), str)
+            or not isinstance(o.get("connected"), bool)
+            or not isinstance(o.get("enabled"), bool) for o in outputs
+        ):
+            return None
         connected = [o for o in outputs if o["connected"] is True]
         by_name = {o["name"]: o for o in connected}
-        if len(by_name) != len(connected) or set(by_name) != set(connectors.values()):
-            return None
-        return {identity: by_name[name] for identity, name in connectors.items()}
+        return by_name if len(by_name) == len(connected) else None
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         return None
+
+
+def read_state(connectors):
+    by_name = query_outputs()
+    if by_name is None or set(by_name) != set(connectors.values()):
+        return None
+    return {identity: by_name[name] for identity, name in connectors.items()}
+
+
+class TopologyDiagnostic:
+    """Observe a known physical pair returning, even if KScreen lost one.
+
+    This intentionally has no recovery action, no persisted baseline and no
+    authority in the opt-in pulse worker. A previously disabled monitor may
+    remain disabled legitimately. Report only the mismatch, not its cause.
+    """
+    STABLE_SECONDS = 2.0
+    COOLDOWN_SECONDS = 30.0
+
+    def __init__(self):
+        self.known = None
+        self.sample = None
+        self.since = 0.0
+        self.return_pending = False
+        self.next_report = 0.0
+
+    def tick(self, connectors, now, query, rescan, log):
+        if connectors is None:
+            self.known = self.sample = None
+            self.return_pending = False
+            return
+        if self.known is not None:
+            if (connectors.keys() < self.known.keys()
+                    and all(self.known[identity] == name for identity, name in connectors.items())):
+                self.return_pending = True
+            elif connectors != self.known:
+                # Replacement, connector renaming or extra monitor: discard
+                # the old pair instead of assigning it a new identity.
+                self.known = None
+                self.return_pending = False
+        if connectors != self.sample:
+            self.sample = dict(connectors)
+            self.since = now
+        if len(connectors) != 2 or now - self.since < self.STABLE_SECONDS:
+            return
+        if self.known is None:
+            self.known = dict(connectors)
+            return
+        if not self.return_pending or now < self.next_report:
+            return
+        self.return_pending = False
+        self.next_report = now + self.COOLDOWN_SECONDS
+        outputs = query()
+        if rescan() != connectors:
+            # The snapshot was overtaken by a new physical transition.
+            self.known = self.sample = None
+            return
+        if outputs is None:
+            log("returned DRM pair: KScreen registry unavailable; left unchanged")
+            return
+        expected = set(connectors.values())
+        if not set(outputs) <= expected:
+            log("returned DRM pair: KScreen contains unrelated outputs; left unchanged")
+            return
+        enabled = {name for name, output in outputs.items() if output["enabled"]}
+        if len(enabled) != 1:
+            return
+        absent = expected - set(outputs)
+        disabled = set(outputs) - enabled
+        if absent or disabled:
+            detail = (f"missing from KScreen: {', '.join(sorted(absent))}" if absent
+                      else f"KScreen disabled: {', '.join(sorted(disabled))}")
+            log(f"returned DRM pair: topology mismatch ({detail}); "
+                "one output enabled; left unchanged (manual diagnosis required)")
 
 
 def report_reconnect(target, topology, settle, attempts):
@@ -95,6 +177,7 @@ def run():
     missing = None
     log("started; desktop display settings are managed by KDE")
     wakeup = _hotplug.HotplugWakeup(True, log)
+    diagnostic = TopologyDiagnostic()
     while True:
         connectors = drm_outputs()
         if connectors is None:
@@ -111,6 +194,7 @@ def run():
                 report_reconnect(missing, connectors, settle, attempts)
             topology = connectors
             missing = None
+        diagnostic.tick(connectors, time.monotonic(), query_outputs, drm_outputs, log)
         wakeup.wait(poll)
 
 
