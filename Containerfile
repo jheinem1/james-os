@@ -1,7 +1,7 @@
 # JamesOS on the Fedora Kinoite 45 x86_64 CI base.
 # Rebuild the base image's libfprint with the Kensington VeriMark (06cb:0088)
 # driver and fix fprintd cleanup when a claimant disappears during open.
-FROM quay.io/fedora/fedora@sha256:278bbb8021a5529d295f10999b12253c788bd9c51552637ce1e66386a9669ca0 AS fprintd-build
+FROM quay.io/fedora/fedora@sha256:c89e8b4ac03fa5db8abc167f1e9cd62448916aaa9cff48fbe389db355bd1d17a AS fprintd-build
 COPY system/verimark-libfprint /component
 RUN dnf5 install -y --setopt=install_weak_deps=False rpm-build rpm-sign gnupg2 redhat-rpm-config \
     gcc meson ninja-build libfprint-devel polkit-devel systemd-devel gettext glib2-devel \
