@@ -574,6 +574,8 @@ int main(int argc, char **argv)
     try {
         require(pulse || (argc == 2 && std::string_view(argv[1]) == "read"),
                 "expected read or pulse");
+        require(!pulse || qEnvironmentVariable("KVM_DISPLAY_ENABLE_MODE_PULSE") == QStringLiteral("1"),
+                "explicit KVM_DISPLAY_ENABLE_MODE_PULSE=1 is required");
         qunsetenv("WAYLAND_SOCKET");
         require(!qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY")
                 && QDir::isAbsolutePath(qEnvironmentVariable("XDG_RUNTIME_DIR")),

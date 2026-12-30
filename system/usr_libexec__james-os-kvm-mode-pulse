@@ -324,11 +324,15 @@ def run(root, identities, runtime, oneshot):
 
 def main():
     oneshot = sys.argv[1:] == ["--once"]
+    if os.getenv("KVM_DISPLAY_ENABLE_MODE_PULSE") != "1":
+        log("mode pulse blocked: explicit KVM_DISPLAY_ENABLE_MODE_PULSE=1 is required")
+        return 1
     root = Path(os.getenv("KVM_DISPLAY_DRM_ROOT", "/sys/class/drm"))
     identities = [os.getenv("KVM_DISPLAY_LEFT_EDID_SHA256", ""),
                   os.getenv("KVM_DISPLAY_RIGHT_EDID_SHA256", "")]
     if len(set(identities)) != 2 or not all(re.fullmatch(r"[0-9a-f]{64}", item) for item in identities):
-        return
+        log("mode pulse blocked: two distinct valid EDID hashes are required")
+        return 1
     runtime_dir = os.getenv("XDG_RUNTIME_DIR", "")
     if not os.path.isabs(runtime_dir):
         if oneshot:

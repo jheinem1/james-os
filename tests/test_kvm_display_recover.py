@@ -24,6 +24,69 @@ class ReconnectTests(unittest.TestCase):
             self.assertEqual(recover.run(), 1)
             scan.assert_not_called()
 
+    def test_hash_only_and_nonexact_flags_remain_observe_only(self):
+        class ObserverStarted(Exception):
+            pass
+
+        pair = {"KVM_DISPLAY_LEFT_EDID_SHA256": "a" * 64,
+                "KVM_DISPLAY_RIGHT_EDID_SHA256": "b" * 64}
+        for value in (None, "0", "true", "yes", "2", " 1", "1 "):
+            with self.subTest(flag=value):
+                env = dict(pair)
+                if value is not None:
+                    env["KVM_DISPLAY_ENABLE_MODE_PULSE"] = value
+                with patch.dict(recover.os.environ, env, clear=True), \
+                        patch.object(recover.sys, "argv", ["kvm-display-recover"]), \
+                        patch.object(recover.os, "execv") as execute, \
+                        patch.object(recover._hotplug, "HotplugWakeup"), \
+                        patch.object(recover, "drm_outputs", side_effect=ObserverStarted), \
+                        patch.object(recover, "log") as logs:
+                    with self.assertRaises(ObserverStarted):
+                        recover.run()
+                    execute.assert_not_called()
+                    self.assertTrue(any("no explicit mode-pulse opt-in" in call.args[0]
+                                        for call in logs.call_args_list))
+
+    def test_manual_hash_only_is_blocked_before_io(self):
+        with patch.dict(recover.os.environ, {"KVM_DISPLAY_LEFT_EDID_SHA256": "a" * 64,
+                                             "KVM_DISPLAY_RIGHT_EDID_SHA256": "b" * 64}, clear=True), \
+                patch.object(recover.sys, "argv", ["kvm-display-recover", "--once"]), \
+                patch.object(recover.os, "execv") as execute, \
+                patch.object(recover, "drm_outputs") as scan:
+            self.assertEqual(recover.run(), 1)
+            execute.assert_not_called()
+            scan.assert_not_called()
+
+    def test_explicit_flag_and_valid_pair_exec_worker(self):
+        class WorkerInvoked(Exception):
+            pass
+
+        with patch.dict(recover.os.environ, {"KVM_DISPLAY_ENABLE_MODE_PULSE": "1",
+                                             "KVM_DISPLAY_LEFT_EDID_SHA256": "a" * 64,
+                                             "KVM_DISPLAY_RIGHT_EDID_SHA256": "b" * 64}, clear=True), \
+                patch.object(recover.sys, "argv", ["kvm-display-recover", "--once"]), \
+                patch.object(recover.os, "execv", side_effect=WorkerInvoked) as execute, \
+                patch.object(recover, "drm_outputs") as scan:
+            with self.assertRaises(WorkerInvoked):
+                recover.run()
+            path = "/usr/libexec/james-os-kvm-mode-pulse"
+            execute.assert_called_once_with(path, [path, "--once"])
+            scan.assert_not_called()
+
+    def test_explicit_flag_with_missing_invalid_or_duplicate_hash_stays_inert(self):
+        for left, right in (("", "b" * 64), ("a" * 64, "a" * 64),
+                            ("A" * 64, "b" * 64), ("x", "y")):
+            with self.subTest(left=left, right=right), \
+                    patch.dict(recover.os.environ, {"KVM_DISPLAY_ENABLE_MODE_PULSE": "1",
+                                                    "KVM_DISPLAY_LEFT_EDID_SHA256": left,
+                                                    "KVM_DISPLAY_RIGHT_EDID_SHA256": right}, clear=True), \
+                    patch.object(recover.sys, "argv", ["kvm-display-recover", "--once"]), \
+                    patch.object(recover.os, "execv") as execute, \
+                    patch.object(recover, "drm_outputs") as scan:
+                self.assertEqual(recover.run(), 1)
+                execute.assert_not_called()
+                scan.assert_not_called()
+
     def simulate(self, samples, kde_samples):
         class EndSimulation(Exception):
             pass

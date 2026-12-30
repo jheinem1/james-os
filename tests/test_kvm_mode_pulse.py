@@ -115,5 +115,45 @@ class PulseTests(unittest.TestCase):
             query.assert_not_called()
 
 
+class WorkerEntryGateTests(unittest.TestCase):
+    def test_direct_worker_hash_only_or_nonexact_flag_cannot_create_lock(self):
+        for flag in (None, "0", "true", "2", " 1"):
+            with self.subTest(flag=flag), TemporaryDirectory() as directory:
+                env = {"KVM_DISPLAY_LEFT_EDID_SHA256": LEFT,
+                       "KVM_DISPLAY_RIGHT_EDID_SHA256": RIGHT,
+                       "XDG_RUNTIME_DIR": directory}
+                if flag is not None:
+                    env["KVM_DISPLAY_ENABLE_MODE_PULSE"] = flag
+                with patch.dict(pulse.os.environ, env, clear=True), \
+                        patch.object(pulse, "run") as run, \
+                        patch.object(pulse, "query") as query:
+                    self.assertEqual(pulse.main(), 1)
+                    run.assert_not_called()
+                    query.assert_not_called()
+                    self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_direct_worker_explicit_valid_flag_reaches_locked_existing_run(self):
+        with TemporaryDirectory() as directory, \
+                patch.dict(pulse.os.environ, {
+                    "KVM_DISPLAY_ENABLE_MODE_PULSE": "1",
+                    "KVM_DISPLAY_LEFT_EDID_SHA256": LEFT,
+                    "KVM_DISPLAY_RIGHT_EDID_SHA256": RIGHT,
+                    "XDG_RUNTIME_DIR": directory}, clear=True), \
+                patch.object(pulse.sys, "argv", ["worker", "--once"]), \
+                patch.object(pulse, "run", return_value=0) as run:
+            self.assertEqual(pulse.main(), 0)
+            run.assert_called_once_with(Path("/sys/class/drm"), [LEFT, RIGHT],
+                                        Path(directory) / "james-os-kvm-display-recover", True)
+
+    def test_direct_worker_flag_alone_does_not_create_lock(self):
+        with TemporaryDirectory() as directory, \
+                patch.dict(pulse.os.environ, {"KVM_DISPLAY_ENABLE_MODE_PULSE": "1",
+                                             "XDG_RUNTIME_DIR": directory}, clear=True), \
+                patch.object(pulse, "run") as run:
+            self.assertEqual(pulse.main(), 1)
+            run.assert_not_called()
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

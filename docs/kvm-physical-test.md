@@ -83,11 +83,15 @@ journalctl --user --follow -o short-monotonic \
    interrupted and the right panel remains at 60 Hz, explicitly select
    the desired rate in Display Configuration when the display is available.
 4. A useful scripted opt-in is one supervised `kvm-display-recover --once`
-   with the two verified EDID hashes, after the packaged candidate clears
+   with `KVM_DISPLAY_ENABLE_MODE_PULSE=1` and the two verified EDID hashes
+   supplied explicitly in the command environment, after the packaged candidate clears
    review and in a session where the watcher is stopped so it releases
    the lock. Apply the same picture and settings checks. Check that the
    command exits and that a subsequent deliberate rate selection persists.
-   Keep unattended mode resets disabled until a supervised run shows that
+   The packaged default is observe-only (`KVM_DISPLAY_ENABLE_MODE_PULSE=0`);
+   an older hash-only configuration does not authorize a pulse. If needed,
+   set the explicit flag only for the one supervised command. Keep unattended
+   mode resets disabled until a supervised run shows that
    the reset returns the picture and that the observed disconnect signal
    is suitable for this pair. An unchanged 160 Hz state plus a generic
    hotplug or DDC report is grounds to record evidence, not to pulse.

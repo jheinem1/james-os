@@ -40,6 +40,7 @@ class PackagedWaylandTests(unittest.TestCase):
         environment = {
             "XDG_RUNTIME_DIR": self.runtime, "WAYLAND_DISPLAY": "wayland-fixture",
             "KVM_DISPLAY_DRM_ROOT": self.drm,
+            "KVM_DISPLAY_ENABLE_MODE_PULSE": "1",
             "KVM_DISPLAY_LEFT_EDID_SHA256": hashlib.sha256(EDIDS[0]).hexdigest(),
             "KVM_DISPLAY_RIGHT_EDID_SHA256": hashlib.sha256(EDIDS[1]).hexdigest(),
             "KVM_DISPLAY_POLL_INTERVAL_SECONDS": "0.1",
@@ -410,6 +411,23 @@ class PackagedWaylandTests(unittest.TestCase):
         self.assertEqual(self.ctl("is-active", UNIT), "active")
         self.assertEqual(self.events(), [])
         self.assertFalse(self.pending.exists())
+
+    def test_stale_hashes_without_current_flag_cannot_request_pulse(self):
+        environment = {**os.environ, **self.environment}
+        del environment["KVM_DISPLAY_ENABLE_MODE_PULSE"]
+        for executable in (["/usr/bin/kvm-display-recover", "--once"],
+                           ["/usr/libexec/james-os-kvm-mode-pulse", "--once"]):
+            result = subprocess.run(executable, env=environment,
+                                    capture_output=True, text=True, timeout=2)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("KVM_DISPLAY_ENABLE_MODE_PULSE=1", result.stderr)
+        result = subprocess.run(["/usr/libexec/james-os-kvm-wayland", "pulse"],
+                                env=environment, input="{}", capture_output=True,
+                                text=True, timeout=2)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("KVM_DISPLAY_ENABLE_MODE_PULSE=1", json.loads(result.stdout)["error"])
+        self.assertEqual(self.events(), [])
+        self.assertFalse(self.pending.with_name("lock").exists())
 
     def test_manual_without_runtime_directory_fails_promptly(self):
         environment = {**os.environ, **self.environment}

@@ -76,10 +76,14 @@ Poll and settle timing defaults are in `/etc/kvm-display-recover.env`;
 per-user timing overrides can go in `~/.config/kvm-display-recover.env`.
 An optional mode reset is available for extended two-monitor layouts where the
 right SDR monitor is already set to 3840×2160 at 160 Hz, but can stay black
-after a KVM switch. Set both `KVM_DISPLAY_LEFT_EDID_SHA256` and
+after a KVM switch. Only after supervised qualification, explicitly set
+`KVM_DISPLAY_ENABLE_MODE_PULSE=1` and both `KVM_DISPLAY_LEFT_EDID_SHA256` and
 `KVM_DISPLAY_RIGHT_EDID_SHA256` in the per-user environment file to the
 SHA-256 hashes of the physical displays' connected `/sys/class/drm/*/edid`
-files (not connector names). The service then briefly selects the right
+files (not connector names). Hashes saved by earlier versions alone do not
+opt in. The shipped default is `KVM_DISPLAY_ENABLE_MODE_PULSE=0`; leaving it
+unset, setting it to anything other than `1`, or supplying an invalid pair
+keeps the service observe-only. The service then briefly selects the right
 monitor's preferred 4K/60 Hz timing and restores 160 Hz after verifying the
 same enabled layout, monitor identities, and modes. It requires an explicit
 DRM disconnect on the last verified right connector. KWin's Wayland output
