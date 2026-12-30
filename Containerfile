@@ -11,19 +11,19 @@ RUN dnf5 install -y --setopt=install_weak_deps=False rpm-build rpm-sign gnupg2 r
 FROM scratch AS fprintd-artifacts
 COPY --from=fprintd-build /out/ /
 
-FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013 AS verimark-libfprint
+FROM quay.io/fedora-ostree-desktops/kinoite@sha256:9e3306ee4dcf27dca698cd5b6dbc31ab176718259f8e6763ecaebad403fe9ad1 AS verimark-libfprint
 COPY system/verimark-libfprint /tmp/verimark-libfprint
 RUN bash /tmp/verimark-libfprint/build.sh /out
 
 # Generate the native client from Fedora's KDE Wayland protocol definitions.
-FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013 AS kvm-wayland
+FROM quay.io/fedora-ostree-desktops/kinoite@sha256:9e3306ee4dcf27dca698cd5b6dbc31ab176718259f8e6763ecaebad403fe9ad1 AS kvm-wayland
 RUN qt_base="$(rpm -q --qf '%{VERSION}-%{RELEASE}' qt6-qtbase)" && \
     dnf5 install -y --setopt=install_weak_deps=False \
     gcc-c++ pkgconf-pkg-config plasma-wayland-protocols-devel "qt6-qtbase-devel-$qt_base" wayland-devel
 COPY system/kvm-wayland /tmp/kvm-wayland
 RUN bash /tmp/kvm-wayland/build.sh /out
 
-FROM quay.io/fedora-ostree-desktops/kinoite@sha256:7b8ac1f1390044b38c8e4abd9cb01f467bc8b794d0d06a232d427274ab460013
+FROM quay.io/fedora-ostree-desktops/kinoite@sha256:9e3306ee4dcf27dca698cd5b6dbc31ab176718259f8e6763ecaebad403fe9ad1
 
 COPY --from=verimark-libfprint /out/usr/lib64/libfprint-2.so.2.0.0 /usr/lib64/libfprint-2.so.2.0.0
 COPY --from=verimark-libfprint /out/usr/share/james-os/verimark-libfprint /usr/share/james-os/verimark-libfprint
@@ -92,7 +92,7 @@ RUN mkdir -p "$GNUPGHOME" /var/lib/alternatives && chmod 700 "$GNUPGHOME" && \
     find /tmp -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + && \
     bootc container lint
 
-ARG JAMES_OS_VERSION=45.20261223.1
+ARG JAMES_OS_VERSION=45.20261230.1
 LABEL containers.bootc="1" \
       org.opencontainers.image.version="${JAMES_OS_VERSION}" \
       org.opencontainers.image.source="https://github.com/jheinem1/james-os"
