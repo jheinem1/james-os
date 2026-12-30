@@ -1,0 +1,30 @@
+name: Periphery preview source rebuild
+
+# Only for changes to the optional Periphery preview. Normal JamesOS image
+# builds use the vendored archive and never run this rebuild.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - system/periphery-preview/**
+      - .github/workflows/periphery-preview.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reproduce:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Rebuild the preview from source and compare it with the vendored archive
+        run: |
+          docker build -f system/periphery-preview/Containerfile.reproduce \
+            --output type=local,dest="$RUNNER_TEMP/periphery-out" .
+          name=periphery-preview-6.8.4-1.fc45.tar.gz
+          cmp "$RUNNER_TEMP/periphery-out/$name" "system/periphery-preview/$name"
+          sha256sum "$RUNNER_TEMP/periphery-out/$name" | tee -a "$GITHUB_STEP_SUMMARY"

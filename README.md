@@ -87,6 +87,16 @@ Confirm `kvm-display-recover.service` is active with
 `systemctl --user is-active kvm-display-recover.service`. Disabling the duplicate
 does not require a display reset, desktop restart, or reboot.
 
+## Periphery preview (isolated, off by default)
+
+`james-os-periphery-preview` opens the experimental Periphery KWin effect in
+its own nested KWin window. The desktop compositor never loads it, even with
+an old `periphery_nativeEnabled=true` setting. Close the window or press
+Ctrl+C to exit. It works only with KWin `6.8.4-1.fc45`. The preview is
+optional: when an update changes KWin, Qt, Gamescope or Python, the image is
+built without any preview files. Release builds can require it with
+`PERIPHERY_PREVIEW_MODE=require`. See the [preview guide](docs/periphery-preview.md).
+
 ## KWin MCP user installation
 
 Run `james-os-install-kwin-mcp` as your desktop user (without sudo) to install

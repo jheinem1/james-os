@@ -15,6 +15,11 @@ on:
         description: Reviewed Boat qualification record for that digest
         required: true
         type: string
+      require_periphery_preview:
+        description: Fail unless the candidate's attestation records the Periphery preview as included
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -55,6 +60,9 @@ jobs:
       - name: Install registry tools
         run: bash .github/release/install-registry-tools.sh
       - name: Build the exact candidate in a runner-only registry
+        env:
+          # Repository variable: auto (default), require or omit.
+          PERIPHERY_PREVIEW: ${{ vars.PERIPHERY_PREVIEW_MODE || 'auto' }}
         run: bash .github/release/build-kinoite.sh
       - name: Publish and sign the isolated candidate
         env:
@@ -85,4 +93,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_DIGEST: ${{ inputs.digest }}
           BOAT_EVIDENCE: ${{ inputs.boat_evidence }}
+          REQUIRE_PERIPHERY_PREVIEW: ${{ inputs.require_periphery_preview }}
         run: bash .github/release/kinoite-channel.sh promote

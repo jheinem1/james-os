@@ -2,6 +2,10 @@
 set -euo pipefail
 
 work="$RUNNER_TEMP/kinoite-candidate"
+# Optional Periphery preview: auto (default) includes it when the image matches
+# its qualified runtime and omits it otherwise; require fails unless included.
+preview_mode=${PERIPHERY_PREVIEW:-auto}
+case "$preview_mode" in auto|require|omit) ;; *) echo "Invalid PERIPHERY_PREVIEW=$preview_mode" >&2; exit 2 ;; esac
 mkdir -p "$work/source"
 git archive "$GITHUB_SHA" | tar -x -C "$work/source"
 
@@ -24,6 +28,7 @@ for attempt in 1 2 3; do
     if docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
         --output "type=image,name=$ref,push=true,oci-mediatypes=true,compression=gzip,force-compression=true,registry.insecure=true" \
         --metadata-file "$work/build-metadata.json" --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+        --build-arg "PERIPHERY_PREVIEW=$preview_mode" \
         -f "$work/source/Containerfile" "$work/source" 2>&1 | tee "$work/build.log"; then
         break
     fi
@@ -39,7 +44,23 @@ ref="$registry/jamesos/kinoite@$digest"
 docker pull "$ref"
 docker run --rm --network none "$ref" rpm -qa --qf '%{NAME}\t%{EVR}\t%{ARCH}\t%{VENDOR}\n' |
     LC_ALL=C sort > "$work/rpms.tsv"
+preview_status=$(docker run --rm --network none "$ref" bash -euc '
+    if [[ -e /usr/bin/james-os-periphery-preview ]]; then
+        /usr/bin/james-os-periphery-preview --verify >&2
+        echo included
+    elif find / -xdev -iname "*periphery*" -print | grep . >&2; then
+        exit 1
+    else
+        echo omitted
+    fi')
+[[ "$preview_status" =~ ^(included|omitted)$ ]]
+if [[ "$preview_mode" == require && "$preview_status" != included ]]; then
+    echo 'PERIPHERY_PREVIEW=require, but the candidate has no Periphery preview.' >&2
+    exit 1
+fi
+printf 'Periphery preview %s (mode %s)\n' "$preview_status" "$preview_mode"
 {
+    echo "PERIPHERY_PREVIEW_STATUS=$preview_status"
     echo "CANDIDATE_DIGEST=$digest"
     echo "LOCAL_CANDIDATE=$ref"
     echo "RPM_INVENTORY_SHA256=$(sha256sum "$work/rpms.tsv" | cut -d ' ' -f1)"

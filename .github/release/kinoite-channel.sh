@@ -11,6 +11,12 @@ version=$(sed -n 's/^ARG JAMES_OS_VERSION=//p' Containerfile)
 base=$(sed -n 's|^FROM quay.io/fedora-ostree-desktops/kinoite@\(sha256:[0-9a-f]*\).*|\1|p' Containerfile | sort -u)
 [[ "$base" =~ ^sha256:[0-9a-f]{64}$ ]]
 predicate=https://github.com/jheinem1/james-os/attestations/kinoite-image-build/v1
+# The candidate records whether the optional Periphery preview is in the image.
+# Promotion can require it explicitly for a release that ships the preview.
+preview=${PERIPHERY_PREVIEW_STATUS:-}
+require_preview=${REQUIRE_PERIPHERY_PREVIEW:-false}
+[[ "$require_preview" =~ ^(true|false)$ ]]
+if [[ "$mode" == candidate ]]; then [[ "$preview" =~ ^(included|omitted)$ ]]; else preview=; fi
 
 umask 077
 temp=$(mktemp -d "$RUNNER_TEMP/kinoite-channel.XXXXXX")
@@ -59,9 +65,10 @@ if [[ "$mode" == candidate ]]; then
     test "$(digest_at "$tag")" = "$CANDIDATE_DIGEST"
     build_run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
     jq -n --arg source "$GITHUB_SHA" --arg base "$base" --arg version "$version" \
-        --arg run "$build_run" --arg rpms "$RPM_INVENTORY_SHA256" '{
+        --arg run "$build_run" --arg rpms "$RPM_INVENTORY_SHA256" --arg preview "$preview" '{
         sourceRevision:$source, baseDigest:$base, version:$version,
-        buildRun:$run, rpmInventorySha256:$rpms, architecture:"amd64"}' > "$temp/provenance.json"
+        buildRun:$run, rpmInventorySha256:$rpms, architecture:"amd64",
+        peripheryPreview:$preview}' > "$temp/provenance.json"
     cosign sign --yes --key env://COSIGN_PRIVATE_KEY "$ref"
     cosign attest --yes --key env://COSIGN_PRIVATE_KEY --type "$predicate" --predicate "$temp/provenance.json" "$ref"
 fi
@@ -74,14 +81,18 @@ config_at "$ref" | jq -e --arg sha "$GITHUB_SHA" --arg version "$version" '
 cosign verify --key cosign.pub "$ref" |
     jq -e --arg digest "$CANDIDATE_DIGEST" 'any(.[]; .critical.image["docker-manifest-digest"] == $digest)'
 cosign verify-attestation --key cosign.pub --type "$predicate" "$ref" |
-    jq -se --arg d "${CANDIDATE_DIGEST#sha256:}" --arg sha "$GITHUB_SHA" --arg base "$base" --arg version "$version" '
+    jq -se --arg d "${CANDIDATE_DIGEST#sha256:}" --arg sha "$GITHUB_SHA" --arg base "$base" --arg version "$version" \
+        --arg preview "$preview" --arg require "$require_preview" '
         flatten | any(.[]; (.payload | @base64d | fromjson) as $p |
             any($p.subject[]; .digest.sha256 == $d) and
             $p.predicate.sourceRevision == $sha and $p.predicate.baseDigest == $base and
-            $p.predicate.version == $version and ($p.predicate.rpmInventorySha256 | test("^[a-f0-9]{64}$")))'
+            $p.predicate.version == $version and ($p.predicate.rpmInventorySha256 | test("^[a-f0-9]{64}$")) and
+            ($preview == "" or $p.predicate.peripheryPreview == $preview) and
+            ($require != "true" or $p.predicate.peripheryPreview == "included"))'
 
 if [[ "$mode" == candidate ]]; then
-    printf 'Signed Boat candidate %s\nVersion %s\nDigest %s\n' "$tag" "$version" "$ref" | tee -a "$GITHUB_STEP_SUMMARY"
+    printf 'Signed Boat candidate %s\nVersion %s\nDigest %s\nPeriphery preview %s\n' \
+        "$tag" "$version" "$ref" "$preview" | tee -a "$GITHUB_STEP_SUMMARY"
     exit
 fi
 
@@ -104,4 +115,5 @@ test "$(digest_at "$repo:$version")" = "$CANDIDATE_DIGEST"
 test "$(digest_at "$repo:stable")" = "$current"
 if [[ "$current" != "$CANDIDATE_DIGEST" ]]; then native_copy "docker://$repo:stable"; fi
 test "$(digest_at "$repo:stable")" = "$CANDIDATE_DIGEST"
-printf 'Kinoite stable %s\nDigest %s\nBoat evidence %s\n' "$version" "$ref" "$BOAT_EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
+printf 'Kinoite stable %s\nDigest %s\nBoat evidence %s\nPeriphery preview required %s\n' \
+    "$version" "$ref" "$BOAT_EVIDENCE" "$require_preview" | tee -a "$GITHUB_STEP_SUMMARY"

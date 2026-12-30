@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Open the default-off Periphery preview in its own nested KWin window.
+# The desktop compositor never loads it. Close the window to exit.
+set -euo pipefail
+
+name=periphery-preview-6.8.4-1.fc45
+root=/usr/libexec/james-os/periphery-preview/$name
+sums_sha256=1f333363652a9795141b30fe813e22fbea183525cf7ed5b553e59ef02b1acf12
+
+verify_files() {
+  if ! printf '%s  %s\n' "$sums_sha256" "$root/SHA256SUMS" | sha256sum --check --status ||
+     ! (cd "$root" && sha256sum --check --status SHA256SUMS); then
+    echo 'The Periphery preview files differ from their build receipt. Nothing was started.' >&2
+    return 1
+  fi
+}
+
+case ${1-} in
+  --version)
+    (( $# == 1 )) || { echo 'Usage: james-os-periphery-preview [--version|--verify|--auto-exit SECONDS]' >&2; exit 2; }
+    printf '%s (isolated preview for KWin 6.8.4-1.fc45 only)\n' "$name"
+    exit 0
+    ;;
+  --verify)
+    (( $# == 1 )) || { echo 'Usage: james-os-periphery-preview [--version|--verify|--auto-exit SECONDS]' >&2; exit 2; }
+    verify_files
+    # Exact KWin, Qt and Gamescope packages and runtime bytes, the module
+    # receipt, and the launcher's own dependency check. Starts nothing.
+    /usr/bin/python3 -I -B - "$root/native" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from runtime_target import check_target
+from preview import check_dependencies
+check_target(gamescope=True)
+check_dependencies()
+PY
+    echo "Verified $name for this system's KWin."
+    exit 0
+    ;;
+esac
+if (( EUID == 0 )); then
+  echo 'Run the preview as your desktop user, without sudo.' >&2
+  exit 1
+fi
+verify_files
+exec "$root/native/run-preview.sh" "$@"

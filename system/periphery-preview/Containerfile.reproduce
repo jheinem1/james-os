@@ -1,0 +1,11 @@
+# Optional. Rebuild the vendored Periphery preview from source and export it:
+#   docker build -f system/periphery-preview/Containerfile.reproduce \
+#     --output type=local,dest=periphery-out .
+# It downloads 683 pinned Fedora 45 RPMs. Normal JamesOS builds never run it.
+FROM registry.fedoraproject.org/fedora:45@sha256:fb43adac0dba253d719715aa2fe34f7067c2cc90e6d259066f48a50849f28d6f AS build
+COPY system/periphery-preview/source /opt/periphery-source
+COPY system/periphery-preview/build-preview.sh /opt/periphery-build-preview.sh
+RUN bash /opt/periphery-build-preview.sh /opt/periphery-source /out
+
+FROM scratch
+COPY --from=build /out/ /
