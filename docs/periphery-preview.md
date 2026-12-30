@@ -165,8 +165,9 @@ rebuilds the archive from source and compares it with the vendored copy. It
 needs the pinned Fedora RPMs to stay downloadable. It is not part of any OS
 image build.
 
-The **Build legacy Bazzite image** workflow builds a fixed older revision. It
-does not contain the preview.
+The retired Bazzite publishing workflow did not contain the preview. Its
+removal does not affect the isolated Periphery source rebuild or normal Kinoite
+release workflow.
 
 ## Emergency recovery
 

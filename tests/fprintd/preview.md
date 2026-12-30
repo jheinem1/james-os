@@ -1,4 +1,8 @@
-# Isolated fprintd preview
+# Isolated fprintd preview (historical qualification)
+
+The registry package used below is retired from publishing. Its exact signed
+parent digest is intentionally retained to reproduce historical qualification;
+this is not a supported update origin or a new-install image.
 
 These commands are for a disposable amd64 Boat environment with Docker
 Buildx and the containerd image store. Keep the source checkout clean and

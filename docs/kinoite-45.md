@@ -33,7 +33,8 @@ scoped `sigstoreSigned` policy and its trusted key as part of the supported
 installer or migration, use the signature-enforcing rpm-ostree
 `ostree-image-signed:registry:` origin, and
 test rejection of unsigned or wrong-key updates. The [release channel guide](kinoite-stable.md) documents the signed candidate,
-manual promotion and explicit migration. The Bazzite workflow remains separate.
+manual promotion and explicit migration. Legacy Bazzite publishing is retired;
+its original source and immutable rollback images remain available.
 [Container signature policy](https://github.com/containers/image/blob/main/docs/containers-policy.json.5.md)
 · [rpm-ostree native containers](https://coreos.github.io/rpm-ostree/container/)
 
