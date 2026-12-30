@@ -1,7 +1,8 @@
 """Run the packaged KVM user unit against a private Wayland protocol server.
 
 In a disposable Fedora systemd environment, install the candidate binaries and
-unit at the image paths. Build the fixture with build-kvm-wayland-fixture.sh and
+unit at the image paths, including the packaged hotplug.py module. Build the
+fixture with build-kvm-wayland-fixture.sh and
 set JAMES_OS_KVM_FIXTURE to its executable path. Tests only change the fixture.
 """
 

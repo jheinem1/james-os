@@ -6,11 +6,22 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from importlib.util import module_from_spec, spec_from_file_location
 import re
 import subprocess
 import sys
 import time
 from typing import NamedTuple
+
+# The runtime module is installed at an absolute image path. Tests exercise
+# the identical source next to the checkout's generated Wayland worker.
+_hotplug_path = (Path(__file__).parent / "kvm-wayland/hotplug.py"
+                 if Path(__file__).name.startswith("usr_")
+                 else Path("/usr/libexec/james-os-kvm-hotplug.py"))
+_hotplug_spec = spec_from_file_location("james_os_kvm_hotplug", _hotplug_path)
+_hotplug = module_from_spec(_hotplug_spec)
+_hotplug_spec.loader.exec_module(_hotplug)
+
 
 UHD = [3840, 2160]
 HIGH = [*UHD, 160000]
@@ -295,6 +306,8 @@ def run(root, identities, runtime, oneshot):
         return 1
     last_error = None
     next_log = 0
+    # Synthetic DRM fixtures must never receive physical host uevents.
+    wakeup = _hotplug.HotplugWakeup(root == Path("/sys/class/drm"), log)
     while True:
         try:
             recovery.tick()
@@ -306,7 +319,7 @@ def run(root, identities, runtime, oneshot):
             if reason != last_error or time.monotonic() >= next_log:
                 log(f"display verification or request blocked: {reason}")
                 last_error, next_log = reason, time.monotonic() + 60
-        time.sleep(poll)
+        wakeup.wait(poll)
 
 
 def main():

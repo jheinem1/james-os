@@ -43,6 +43,7 @@ COPY --chmod=0755 system/usr_bin__dolphin_discord_encode.py /usr/bin/dolphin_dis
 COPY --chmod=0755 system/usr_bin__kvm-display-recover /usr/bin/kvm-display-recover
 COPY --from=kvm-wayland --chmod=0755 /out/james-os-kvm-wayland /usr/libexec/james-os-kvm-wayland
 COPY --chmod=0755 system/usr_libexec__james-os-kvm-mode-pulse /usr/libexec/james-os-kvm-mode-pulse
+COPY --chmod=0644 system/kvm-wayland/hotplug.py /usr/libexec/james-os-kvm-hotplug.py
 COPY --chmod=0755 system/usr_bin__kde-discord-idle-sync.py /usr/bin/kde-discord-idle-sync.py
 COPY --chmod=0755 system/usr_bin__patch-discord-vencord-asar.mjs /usr/bin/patch-discord-vencord-asar.mjs
 COPY --chmod=0644 system/usr_lib_systemd_user__kvm-display-recover.service /usr/lib/systemd/user/kvm-display-recover.service

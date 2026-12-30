@@ -5,10 +5,21 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from importlib.util import module_from_spec, spec_from_file_location
 import re
 import subprocess
 import sys
 import time
+
+
+# The runtime module is installed at an absolute image path. Tests exercise
+# the identical source next to the checkout's generated Wayland worker.
+_hotplug_path = (Path(__file__).parent / "kvm-wayland/hotplug.py"
+                 if Path(__file__).name.startswith("usr_")
+                 else Path("/usr/libexec/james-os-kvm-hotplug.py"))
+_hotplug_spec = spec_from_file_location("james_os_kvm_hotplug", _hotplug_path)
+_hotplug = module_from_spec(_hotplug_spec)
+_hotplug_spec.loader.exec_module(_hotplug)
 
 
 def log(message):
@@ -83,6 +94,7 @@ def run():
     topology = None
     missing = None
     log("started; desktop display settings are managed by KDE")
+    wakeup = _hotplug.HotplugWakeup(True, log)
     while True:
         connectors = drm_outputs()
         if connectors is None:
@@ -99,7 +111,7 @@ def run():
                 report_reconnect(missing, connectors, settle, attempts)
             topology = connectors
             missing = None
-        time.sleep(poll)
+        wakeup.wait(poll)
 
 
 if __name__ == "__main__":

@@ -31,6 +31,7 @@ test -x /usr/lib/1Password/1Password-BrowserSupport
 test -x /usr/bin/op
 test -x /usr/bin/james-os-install-kwin-mcp
 test -x /usr/libexec/james-os-kvm-wayland
+test -r /usr/libexec/james-os-kvm-hotplug.py
 # Check the native client against the image libraries without opening Wayland.
 /usr/lib64/ld-linux-x86-64.so.2 --list /usr/libexec/james-os-kvm-wayland
 wheel=$(/usr/bin/james-os-install-kwin-mcp --verified-wheel)

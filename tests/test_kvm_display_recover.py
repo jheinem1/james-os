@@ -38,6 +38,7 @@ class ReconnectTests(unittest.TestCase):
         with patch.object(recover, "drm_outputs", side_effect=sample), \
                 patch.object(recover, "read_state", side_effect=kde_samples) as query, \
                 patch.object(recover.time, "sleep"), patch.object(recover, "log") as logs, \
+                patch.object(recover._hotplug, "HotplugWakeup"), \
                 patch.object(subprocess, "run") as apply, \
                 patch.dict(recover.os.environ, {"KVM_DISPLAY_SETTLE_ATTEMPTS": "2"}):
             with self.assertRaises(EndSimulation):

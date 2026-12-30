@@ -62,6 +62,12 @@ deliberately disabled just before unplugging is indistinguishable from one KDE
 failed to restore, so the service only logs the outcome. If KDE does not
 restore the display, re-enable it deliberately in System Settings.
 
+The watcher still polls DRM every 0.5 seconds by default, but authenticated
+kernel DRM hotplug notifications also wake it immediately and initiate a
+bounded 25 ms sampling burst. If netlink monitoring is unavailable it falls
+back to polling. A notification alone, including a generic card event, never
+authorizes a mode change.
+
 Poll and settle timing defaults are in `/etc/kvm-display-recover.env`;
 per-user timing overrides can go in `~/.config/kvm-display-recover.env`.
 An optional mode reset is available for extended two-monitor layouts where the
@@ -87,7 +93,9 @@ restore authority. If the pulse is interrupted and the monitor remains at
 60 Hz, select the desired refresh in Display Configuration.
 
 See [the supervised KVM test plan](docs/kvm-physical-test.md) for a panel
-that reports 160 Hz while showing no picture.
+that reports 160 Hz while showing no picture. Do not persist the opt-in until
+a supervised physical test has established both a detectable right-only
+reconnect and visible recovery. A DDC notification cannot prove either.
 
 Older per-user systemd overrides pointing to a private executable must be
 removed to use the image's implementation; the per-user environment file

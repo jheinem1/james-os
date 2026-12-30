@@ -9,13 +9,25 @@ left at 60 Hz after an interrupted pulse needs a separate refresh check.
 
 ## Capturing a missed reconnect
 
-The observer polls DRM every 0.5 seconds by default. Its reconnect log
-requires a unique missing EDID followed by the original EDID set.
-An unplug and return between samples can leave identical snapshots. A
-multi-output transition can invalidate the single candidate, and a
-connected connector with unreadable EDID clears the current sequence.
-Any of these can suppress the log. The incident report does not establish
-which occurred.
+The original observer polls DRM every 0.5 seconds by default. A tested
+106.66 ms synthetic disconnect between two polls was missed. The updated
+observer and optional recovery also wake on kernel DRM add/remove or
+HOTPLUG=1 notifications, and shorten the polling interval to 25 ms for a bounded 1.2-second
+burst (rate-limited and with polling fallback if monitoring is unavailable).
+A deterministic replay captures the short explicit right-only disconnect
+that the original timer misses.
+
+The notifier does not determine which connector disconnected, whether a
+monitor is black, or whether a user intended a new mode. A reconnect log
+requires a unique missing EDID followed by the original EDID set, and an
+automatic pulse additionally requires explicit right-connector disconnected
+status and unchanged verified profile on return. A multi-output transition
+can invalidate the candidate, or unreadable EDID can make the result
+ambiguous. A uevent can arrive after the transient status or while another
+query is settling, and the physical KVM may not report any DRM disconnect at
+all; a DDC-reported disconnect is not necessarily a DRM disconnect.
+The incident report does not establish which occurred. Never substitute a
+generic hotplug or DDC event for the explicit DRM state guard.
 
 For diagnostics, start kernel and udev capture before the normal KVM switch.
 Keep the DRM event even if it only identifies the card or the immediate
