@@ -1,3 +1,4 @@
+# Historical qualification only; retained retired preview digest.
 # Build only from the independently verified, digest-pinned deployment.
 # Context is the repository. Pass the verified RPM output as --build-context rpms=...
 FROM ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516@sha256:0a6227fcd10ed73cae60209e07f348971b2114b5620548d1f4620361b24c26f4

@@ -10,7 +10,11 @@ for the base, package set, and update and rollback behavior.
 ## Release channels
 
 The default Kinoite channel is `ghcr.io/jheinem1/james-os-kinoite:stable`.
-Existing Bazzite installations continue on `ghcr.io/jheinem1/james-os:latest`.
+The old `ghcr.io/jheinem1/james-os` Bazzite and `james-os-kinoite-preview-fcb06516`
+image repositories are retired from publishing. Existing tags and signed
+digests are retained for migration, rollback, and historical qualification;
+they no longer receive security or feature updates. Existing Bazzite
+installations should migrate to the signed Kinoite stable channel.
 Read the [signed migration, updates, and rollback guide](docs/kinoite-stable.md)
 before switching.
 

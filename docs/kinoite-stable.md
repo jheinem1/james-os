@@ -3,20 +3,32 @@
 | Install | Update origin | Purpose |
 | --- | --- | --- |
 | JamesOS Kinoite 45 | `ghcr.io/jheinem1/james-os-kinoite:stable` | Default JamesOS release after explicit promotion |
-| JamesOS Bazzite | `ghcr.io/jheinem1/james-os:latest` | Existing Bazzite installations and their scheduled updates |
+| JamesOS Bazzite (retired) | `ghcr.io/jheinem1/james-os:latest` | Frozen legacy channel; migrate to Kinoite |
+| Kinoite historical preview (retired) | `ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516` | Historical qualification fixture, not an update channel |
 
 The initial Kinoite version is `45.20261210.1`. Each new release advances
 `JAMES_OS_VERSION` in the Containerfile. Discover uses the numeric OCI version
 to offer an update. The versioned container tag is permanent. Stable points to
 the same manifest digest. Candidate and preview tags are for qualification.
 
-The Bazzite channel keeps its original repository, date tags, and signed
-deployments. The 2026-12-10 Bazzite image is retained as
+Legacy publishing is retired. The Bazzite channel retains its original
+repository, date tags, and signed deployments for migration and rollback,
+not future updates. The 2026-12-10 Bazzite image is retained as
 `ghcr.io/jheinem1/james-os:20261210` at
 `sha256:86a1265fa0f9d7cff8791d0182ddf1faf947389198c79ad02e0291c9ef8d2e50`.
-The scheduled Bazzite workflow checks out the existing revision 8 source at
-`f0188b8debbb342d8f2c188ebd6ef9c56437be66`. Changes to Kinoite on main
-have no effect on that build.
+The last published Bazzite image is retained as
+`ghcr.io/jheinem1/james-os:20261215` at
+`sha256:98258cee4aacbf72cde567270ef1063fd0566fca896aa4261bc117993b85b602`.
+The former Bazzite publishing workflow is removed; its revision 8 source
+remains in Git at `f0188b8debbb342d8f2c188ebd6ef9c56437be66`.
+
+The retired historical preview digest
+`ghcr.io/jheinem1/james-os-kinoite-preview-fcb06516@sha256:0a6227fcd10ed73cae60209e07f348971b2114b5620548d1f4620361b24c26f4`
+is still a pinned input to the [archived fprintd qualification](../tests/fprintd/preview.md).
+It has no current publication workflow and must not be used for new deployments.
+Keep these images, their immutable tags, signature attachments, and Git release
+history while rollback or historical reproduction may need them. Retirement
+stops publication; it does not retag, delete, or rewrite any registry artifact.
 
 ## Choose Kinoite explicitly
 
@@ -80,7 +92,7 @@ is still the immediate previous deployment. Reboots remain operator actions.
 
 ## Release operator
 
-1. Review the source diff and keep the legacy channel on Bazzite. The build on
+1. Review the source diff; do not resume retired legacy publishing. The build on
    `release/kinoite45-candidate` exports a unique candidate tag, signs the
    exact digest with the JamesOS key, and attaches build provenance. PR and
    main push checks have read-only permissions.

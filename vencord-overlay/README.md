@@ -17,7 +17,9 @@ Discord's system launcher patches its updater-managed app to load
 checkout can override this path and must be migrated separately, preserving
 settings and backups. Updating the OS image cannot update a development checkout.
 
-The image workflow builds pull requests without publishing. Main branch builds
-publish and sign `ghcr.io/jheinem1/james-os:latest` and dated tags. A successful PR
-build is not a released image. Activating a new OS deployment normally requires a
+The Kinoite workflow checks pull requests and main without publishing. The
+candidate branch publishes a signed, unique candidate digest; the reviewed
+promotion step updates `ghcr.io/jheinem1/james-os-kinoite:stable` and its numeric
+version tag. Legacy Bazzite image publishing is retired. A successful PR check
+is not a released image. Activating a new OS deployment normally requires a
 reboot; replacing an existing writable runtime overlay is only a temporary hotfix.
